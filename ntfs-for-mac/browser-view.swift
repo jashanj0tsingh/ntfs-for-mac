@@ -45,14 +45,13 @@ struct BrowserView: View {
     // MARK: Table
 
     private var table: some View {
-        Table(browser.visibleItems, selection: $browser.selection, sortOrder: $sortOrder) {
+        Table(of: FileItem.self, selection: $browser.selection, sortOrder: $sortOrder) {
             TableColumn("Name", value: \.name, comparator: .localizedStandard) { item in
                 HStack(spacing: 8) {
                     FileIcon(item: item)
                     Text(item.name).lineLimit(1)
                         .foregroundStyle(item.isHidden ? palette.secondaryText.color : palette.text.color)
                 }
-                .modifier(DragOut(item: item, enabled: browser.store is LocalFileStore))
             }
             .width(min: 220, ideal: 360)
             TableColumn("Date Modified", value: \.sortDate) { item in
@@ -70,6 +69,13 @@ struct BrowserView: View {
                 Text(item.kind).foregroundStyle(palette.secondaryText.color)
             }
             .width(min: 80, ideal: 120)
+        } rows: {
+            // Drag-out lives on the row: a drag gesture inside a cell swallows that cell's double-click.
+            // Only macOS-mounted files can be dragged to Finder; in-process NTFS paths mean nothing to other apps.
+            let draggable = browser.store is LocalFileStore
+            ForEach(browser.visibleItems) { item in
+                TableRow(item).itemProvider { draggable ? NSItemProvider(contentsOf: item.url) : nil }
+            }
         }
         .tableStyle(.inset)
         .alternatingRowBackgrounds(.disabled)
@@ -185,14 +191,6 @@ struct BrowserView: View {
             Button { showInspector.toggle() } label: { Label("Info", systemImage: "info.circle") }
                 .keyboardShortcut("i", modifiers: .command)
         }
-    }
-}
-
-private struct DragOut: ViewModifier {
-    let item: FileItem
-    let enabled: Bool
-    func body(content: Content) -> some View {
-        if enabled { content.draggable(item.url) } else { content }
     }
 }
 
