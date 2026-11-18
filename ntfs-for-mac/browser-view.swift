@@ -1,0 +1,235 @@
+import SwiftUI
+import QuickLook
+import NTFSCore
+
+struct BrowserView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.palette) private var palette
+    let drive: Drive
+    @Bindable var browser: BrowserModel
+
+    @State private var sortOrder = [KeyPathComparator(\FileItem.name, comparator: .localizedStandard)]
+    @State private var previewURL: URL?
+    @State private var showInspector = false
+    @State private var confirmDelete = false
+    @State private var isDropTarget = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PathBar(browser: browser)
+            Divider()
+            table
+            Divider()
+            statusBar
+        }
+        .searchable(text: $browser.filter, placement: .toolbar, prompt: "Filter this folder")
+        .toolbar { toolbar }
+        .inspector(isPresented: $showInspector) {
+            ItemInspector(drive: drive, browser: browser)
+                .inspectorColumnWidth(min: 240, ideal: 280, max: 360)
+        }
+        .quickLookPreview($previewURL)
+        .focusedSceneValue(\.browser, browser)
+        .task { await browser.reload() }
+        .onChange(of: sortOrder) { _, order in browser.sort = FileSort(order.first) }
+        .confirmationDialog(deleteTitle, isPresented: $confirmDelete) {
+            Button("Delete", role: .destructive) { Task { await browser.deleteSelection() } }
+        } message: {
+            Text("The items are deleted permanently. This can’t be undone.")
+        }
+        .alert("Couldn’t complete that", isPresented: Binding(get: { browser.errorMessage != nil }, set: { if !$0 { browser.errorMessage = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(browser.errorMessage ?? "") }
+    }
+
+    // MARK: Table
+
+    private var table: some View {
+        Table(browser.visibleItems, selection: $browser.selection, sortOrder: $sortOrder) {
+            TableColumn("Name", value: \.name, comparator: .localizedStandard) { item in
+                HStack(spacing: 8) {
+                    FileIcon(item: item)
+                    Text(item.name).lineLimit(1)
+                        .foregroundStyle(item.isHidden ? palette.secondaryText.color : palette.text.color)
+                }
+                .modifier(DragOut(item: item, enabled: browser.store is LocalFileStore))
+            }
+            .width(min: 220, ideal: 360)
+            TableColumn("Date Modified", value: \.sortDate) { item in
+                Text(item.modified.map { $0.formatted(Fmt.date) } ?? "—").foregroundStyle(palette.secondaryText.color)
+            }
+            .width(min: 140, ideal: 170)
+            TableColumn("Size", value: \.sortSize) { item in
+                Text(item.size.map(Fmt.bytes) ?? "—")
+                    .monospacedDigit()
+                    .foregroundStyle(palette.secondaryText.color)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .width(min: 70, ideal: 90)
+            TableColumn("Kind", value: \.kind) { item in
+                Text(item.kind).foregroundStyle(palette.secondaryText.color)
+            }
+            .width(min: 80, ideal: 120)
+        }
+        .tableStyle(.inset)
+        .alternatingRowBackgrounds(.disabled)
+        .scrollContentBackground(.hidden)
+        .background(palette.background.color)
+        .contextMenu(forSelectionType: String.self) { ids in
+            contextMenu(for: browser.visibleItems.filter { ids.contains($0.id) })
+        } primaryAction: { ids in
+            guard ids.count == 1, let item = browser.visibleItems.first(where: { ids.contains($0.id) }) else { return }
+            Task { if !(await browser.open(item)) { await preview(item) } }
+        }
+        .onKeyPress(.space) {
+            guard let item = browser.selectedItems.first else { return .ignored }
+            Task { await preview(item) }
+            return .handled
+        }
+        .onCommand(#selector(NSText.copy(_:))) { model.copy(browser.selectedItems, from: browser) }
+        .onCommand(#selector(NSText.paste(_:))) { Task { await model.paste(into: browser) } }
+        .onDeleteCommand { if browser.isWritable && !browser.selection.isEmpty { confirmDelete = true } }
+        .overlay {
+            if browser.isLoading && browser.items.isEmpty {
+                ProgressView()
+            } else if browser.visibleItems.isEmpty && browser.errorMessage == nil {
+                ContentUnavailableView(browser.filter.isEmpty ? "Empty folder" : "No matches",
+                                       systemImage: browser.filter.isEmpty ? "folder" : "magnifyingglass",
+                                       description: Text(browser.filter.isEmpty && browser.isWritable ? "Drop files here or paste with ⌘V." : ""))
+            }
+        }
+        .overlay {
+            if isDropTarget {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(palette.accent.color, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                    .background(palette.accent.color.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+                    .padding(8)
+                    .allowsHitTesting(false)
+            }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            guard browser.isWritable else { return false }
+            Task { await model.importURLs(urls.filter(\.isFileURL), into: browser) }
+            return true
+        } isTargeted: { isDropTarget = $0 && browser.isWritable }
+    }
+
+    @ViewBuilder
+    private func contextMenu(for items: [FileItem]) -> some View {
+        if items.count == 1, let item = items.first {
+            Button(item.isDirectory ? "Open" : "Quick Look") {
+                Task { if !(await browser.open(item)) { await preview(item) } }
+            }
+            Button("Get Info") { showInspector = true }
+            Divider()
+        }
+        if !items.isEmpty {
+            Button("Copy") { model.copy(items, from: browser) }
+        }
+        if browser.isWritable {
+            Button("Paste") { Task { await model.paste(into: browser) } }.disabled(!model.canPaste(into: browser))
+            Button("New Folder") { Task { await browser.createFolder() } }
+            if !items.isEmpty {
+                Divider()
+                Button("Delete…", role: .destructive) { confirmDelete = true }
+            }
+        }
+    }
+
+    private func preview(_ item: FileItem) async {
+        guard !item.isDirectory else { return }
+        previewURL = await model.previewURL(for: item, in: browser)
+    }
+
+    private var deleteTitle: String {
+        let count = browser.selection.count
+        return count == 1 ? "Delete “\(browser.selectedItems.first?.name ?? "item")”?" : "Delete \(count) items?"
+    }
+
+    // MARK: Status bar & toolbar
+
+    private var statusBar: some View {
+        HStack(spacing: 10) {
+            let count = browser.visibleItems.count
+            Text(browser.selection.isEmpty ? "\(count) item\(count == 1 ? "" : "s")" : "\(browser.selection.count) of \(count) selected")
+            Spacer()
+            if !browser.isWritable { Label("Read-only", systemImage: "lock.fill").foregroundStyle(palette.warning.color) }
+        }
+        .font(.caption.monospacedDigit())
+        .foregroundStyle(palette.secondaryText.color)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+    }
+
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+        ToolbarItemGroup(placement: .navigation) {
+            Button { Task { await browser.goBack() } } label: { Label("Back", systemImage: "chevron.left") }
+                .disabled(!browser.canGoBack)
+            Button { Task { await browser.goForward() } } label: { Label("Forward", systemImage: "chevron.right") }
+                .disabled(!browser.canGoForward)
+        }
+        ToolbarItemGroup {
+            Button { Task { await browser.createFolder() } } label: { Label("New Folder", systemImage: "folder.badge.plus") }
+                .disabled(!browser.isWritable)
+            Button { model.copy(browser.selectedItems, from: browser) } label: { Label("Copy", systemImage: "doc.on.doc") }
+                .disabled(browser.selection.isEmpty)
+            Button { Task { await model.paste(into: browser) } } label: { Label("Paste", systemImage: "doc.on.clipboard") }
+                .disabled(!model.canPaste(into: browser))
+            Button(role: .destructive) { confirmDelete = true } label: { Label("Delete", systemImage: "trash") }
+                .disabled(browser.selection.isEmpty || !browser.isWritable)
+        }
+        ToolbarItemGroup {
+            Button { if let item = browser.selectedItems.first { Task { await preview(item) } } } label: { Label("Quick Look", systemImage: "eye") }
+                .disabled(browser.selectedItems.first?.isDirectory != false)
+            Button { showInspector.toggle() } label: { Label("Info", systemImage: "info.circle") }
+                .keyboardShortcut("i", modifiers: .command)
+        }
+    }
+}
+
+private struct DragOut: ViewModifier {
+    let item: FileItem
+    let enabled: Bool
+    func body(content: Content) -> some View {
+        if enabled { content.draggable(item.url) } else { content }
+    }
+}
+
+private struct PathBar: View {
+    @Environment(\.palette) private var palette
+    let browser: BrowserModel
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 2) {
+                ForEach(Array(browser.breadcrumbs.enumerated()), id: \.offset) { index, crumb in
+                    if index > 0 { Image(systemName: "chevron.compact.right").foregroundStyle(palette.secondaryText.color) }
+                    Button(crumb.name) { Task { await browser.navigate(to: crumb.url.path) } }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(index == browser.breadcrumbs.count - 1 ? palette.text.color : palette.secondaryText.color)
+                        .fontWeight(index == browser.breadcrumbs.count - 1 ? .semibold : .regular)
+                }
+            }
+            .font(.callout)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+        }
+    }
+}
+
+extension FileItem {
+    var sortSize: Int64 { size ?? -1 }
+    var sortDate: Date { modified ?? .distantPast }
+}
+
+extension FileSort {
+    init(_ comparator: KeyPathComparator<FileItem>?) {
+        let ascending = comparator?.order != .reverse
+        switch comparator?.keyPath {
+        case \FileItem.sortSize: self.init(key: .size, ascending: ascending)
+        case \FileItem.sortDate: self.init(key: .modified, ascending: ascending)
+        default: self.init(key: .name, ascending: ascending)
+        }
+    }
+}
