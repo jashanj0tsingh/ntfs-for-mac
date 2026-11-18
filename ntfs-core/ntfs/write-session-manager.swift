@@ -32,19 +32,19 @@ public final class WriteSessionManager {
     private static let diskutil = "/usr/sbin/diskutil"
     private let runner: CommandRunning
     private let opener: NTFSVolumeOpening
-    private var sessions: [String: NTFSVolume] = [:]
+    private var sessions: [String: (volume: NTFSVolume, device: String)] = [:]
 
     public init(runner: CommandRunning = ProcessCommandRunner(), opener: NTFSVolumeOpening = AuthopenVolumeOpener()) {
         self.runner = runner; self.opener = opener
     }
 
     public func isWriting(_ driveID: String) -> Bool { sessions[driveID] != nil }
-    public func volume(for driveID: String) -> NTFSVolume? { sessions[driveID] }
+    public func volume(for driveID: String) -> NTFSVolume? { sessions[driveID]?.volume }
 
     /// Unmounts the drive from macOS, then opens it read/write in-process.
     /// If Windows left it hibernated, the returned volume is read-only (check `info().isReadOnly`).
     public func enableWriting(_ drive: Drive) async throws -> NTFSVolume {
-        if let existing = sessions[drive.id] { return existing }
+        if let existing = sessions[drive.id] { return existing.volume }
         guard drive.fileSystem == .ntfs else { throw WriteSessionError.notNTFS }
         guard let device = drive.deviceNode, let raw = drive.rawDeviceNode else { throw WriteSessionError.noDevice }
 
@@ -54,7 +54,7 @@ public final class WriteSessionManager {
         }
         do {
             let volume = try await opener.open(device: raw, writable: true)
-            sessions[drive.id] = volume
+            sessions[drive.id] = (volume, device)
             return volume
         } catch {
             _ = try? await runner.run(Self.diskutil, ["mount", device])
@@ -64,16 +64,16 @@ public final class WriteSessionManager {
 
     /// Flushes, unmounts and gives the drive back to macOS (read-only, visible in Finder again).
     public func finishWriting(_ driveID: String, deviceNode: String? = nil) async throws {
-        guard let volume = sessions[driveID] else { return }
-        try volume.close()
+        guard let session = sessions[driveID] else { return }
+        try session.volume.close()
         sessions[driveID] = nil
-        let device = deviceNode ?? "/dev/\(driveID)"
+        let device = deviceNode ?? session.device
         _ = try? await runner.run(Self.diskutil, ["mount", device])
     }
 
     public func eject(_ drive: Drive) async throws {
-        if let volume = sessions[drive.id] {
-            try volume.close()
+        if let session = sessions[drive.id] {
+            try session.volume.close()
             sessions[drive.id] = nil
         }
         guard let whole = drive.wholeDisk else { throw WriteSessionError.noDevice }
@@ -82,13 +82,16 @@ public final class WriteSessionManager {
 
     /// Forgets a session whose drive was unplugged (nothing to flush or remount).
     public func discard(_ driveID: String) {
-        try? sessions[driveID]?.close()
+        try? sessions[driveID]?.volume.close()
         sessions[driveID] = nil
     }
 
-    /// Best-effort synchronous release (app termination).
+    /// Best-effort synchronous release (app termination): flushes and closes every volume, then hands each drive
+    /// back to macOS without waiting, since the app is about to exit.
     public func closeAll() {
-        for volume in sessions.values { try? volume.close() }
+        for session in sessions.values where (try? session.volume.close()) != nil {
+            runner.launch(Self.diskutil, ["mount", session.device])
+        }
         sessions.removeAll()
     }
 }

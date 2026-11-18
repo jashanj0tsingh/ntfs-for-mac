@@ -113,6 +113,15 @@ final class WriteSessionManagerTests: XCTestCase {
         XCTAssertThrowsError(try volume.list("/"))
     }
 
+    func test_closeAllHandsEachDriveBackToMacOS() async throws {
+        let runner = FakeCommandRunner()
+        runner.respond(["unmount", "/dev/disk9s1"], with: Data())
+        let sut = WriteSessionManager(runner: runner, opener: FakeOpener(image: try NTFSImage.make(in: self)))
+        _ = try await sut.enableWriting(.stub(id: "disk9s1"))
+        sut.closeAll()
+        XCTAssertEqual(runner.launches, [["mount", "/dev/disk9s1"]])
+    }
+
     func test_discardDropsASessionWhoseDriveVanished() async throws {
         let runner = FakeCommandRunner()
         runner.respond(["unmount", "/dev/disk9s1"], with: Data())

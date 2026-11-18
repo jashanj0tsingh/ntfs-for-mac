@@ -29,6 +29,15 @@ final class ProcessCommandRunnerTests: XCTestCase {
         XCTAssertTrue(env.contains("PATH="), "everything else is inherited")
     }
 
+    func test_launchStartsTheCommandWithoutWaitingForIt() throws {
+        let marker = try makeTemporaryDirectory().appendingPathComponent("launched")
+        ProcessCommandRunner().launch("/bin/sh", ["-c", "sleep 0.2; touch '\(marker.path)'"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path), "returned before the command finished")
+        let deadline = Date().addingTimeInterval(5)
+        while !FileManager.default.fileExists(atPath: marker.path) && Date() < deadline { usleep(20_000) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
+    }
+
     func test_missingExecutableThrows() async {
         do {
             _ = try await ProcessCommandRunner().run("/nope/\(UUID())", [])

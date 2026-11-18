@@ -22,6 +22,9 @@ public enum CommandError: Error, Equatable, LocalizedError {
 
 public protocol CommandRunning: Sendable {
     func run(_ executable: String, _ arguments: [String]) async throws -> CommandResult
+    /// Starts a command and returns at once without waiting for it, or reporting its result. For work that must
+    /// outlive the caller, e.g. handing drives back to macOS while the app quits.
+    func launch(_ executable: String, _ arguments: [String])
 }
 
 extension CommandRunning {
@@ -40,15 +43,29 @@ extension CommandRunning {
 public struct ProcessCommandRunner: CommandRunning {
     public init() {}
 
+    public func launch(_ executable: String, _ arguments: [String]) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        process.environment = Self.childEnvironment
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try? process.run()
+    }
+
+    // Malloc debugging variables (set by leaks(1), Instruments…) make children print banners on stderr,
+    // which would pollute the diskutil messages we surface. Everything else is inherited.
+    private static var childEnvironment: [String: String] {
+        ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("Malloc") }
+    }
+
     public func run(_ executable: String, _ arguments: [String]) async throws -> CommandResult {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: executable)
                 process.arguments = arguments
-                // Malloc debugging variables (set by leaks(1), Instruments…) make children print banners on stderr,
-                // which would pollute the diskutil messages we surface. Everything else is inherited.
-                process.environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("Malloc") }
+                process.environment = Self.childEnvironment
                 let out = Pipe(), err = Pipe()
                 process.standardOutput = out
                 process.standardError = err

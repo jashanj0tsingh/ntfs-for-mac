@@ -109,6 +109,9 @@ final class FakeCommandRunner: CommandRunning, @unchecked Sendable {
     private let lock = NSLock()
     private var responses: [[String]: CommandResult] = [:]
     private(set) var calls: [(String, [String])] = []
+    private(set) var launches: [[String]] = []
+
+    func launch(_ executable: String, _ arguments: [String]) { lock.withLock { launches.append(arguments) } }
 
     func respond(_ args: [String], with stdout: Data, status: Int32 = 0) {
         lock.withLock { responses[args] = CommandResult(status: status, stdout: stdout, stderr: Data()) }
