@@ -14,6 +14,8 @@ enum DebugSnapshot {
                 view.cacheDisplay(in: view.bounds, to: rep)
                 try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
             }
+            // A demo copy (`NTFS_TRANSFER`) never finishes, so the normal quit would wait for it forever.
+            if ProcessInfo.processInfo.environment["NTFS_TRANSFER"] != nil { exit(0) }
             NSApp.terminate(nil)
         }
     }

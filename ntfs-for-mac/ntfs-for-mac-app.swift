@@ -19,6 +19,7 @@ struct NTFSForMacApp: App {
                     #if DEBUG
                     if let theme = ProcessInfo.processInfo.environment["NTFS_THEME"].flatMap(AppTheme.init(rawValue:)) { themes.theme = theme }
                     if let id = ProcessInfo.processInfo.environment["NTFS_SELECT"] { Task { await model.refresh(); model.selectedDriveID = id } }
+                    if let phase = ProcessInfo.processInfo.environment["NTFS_TRANSFER"] { model.showDemoTransfer(phase) }
                     DebugSnapshot.scheduleIfRequested()
                     #endif
                 }

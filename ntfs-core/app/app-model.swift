@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// A copy in flight (or failed and awaiting dismissal).
 @MainActor
@@ -6,7 +7,7 @@ import Foundation
 public final class TransferJob: Identifiable {
     public let id = UUID()
     public let title: String
-    public let progress = TransferProgress()
+    public let progress: TransferProgress
     /// Every drive this copy reads from or writes to.
     let driveIDs: Set<String>
     /// What's being copied: the source store's id and the items picked (for "Skip in Current Copy").
@@ -15,8 +16,10 @@ public final class TransferJob: Identifiable {
     public internal(set) var isActive = true
     @ObservationIgnored var task: Task<Void, Never>?
 
-    init(title: String, driveIDs: Set<String>, sourceStoreID: String = "", sourcePaths: [String] = []) {
+    init(title: String, driveIDs: Set<String>, sourceStoreID: String = "", sourcePaths: [String] = [],
+         progress: TransferProgress = TransferProgress()) {
         self.title = title; self.driveIDs = driveIDs; self.sourceStoreID = sourceStoreID; self.sourcePaths = sourcePaths
+        self.progress = progress
     }
 
     public func cancel() { progress.cancel() }
@@ -400,4 +403,28 @@ public final class AppModel {
             return nil
         }
     }
+
+    #if DEBUG
+    /// Debug builds only: puts a made-up copy in the panel (`scanning`, `copying`, `done`, `failed`), for snapshots.
+    public func showDemoTransfer(_ phase: String) {
+        let now = Mutex<TimeInterval>(0)
+        let progress = TransferProgress(clock: { now.withLock { $0 } })
+        let job = TransferJob(title: "Copying “Archive” to “Backup”", driveIDs: [], progress: progress)
+        progress.beginScanning()
+        progress.counted(files: 53_663, bytes: 377_500_000_000)
+        if phase != "scanning" { progress.finishCounting() }
+        now.withLock { $0 = 2_460 }
+        progress.startFile("Movies/2015/Summer trip/clip-0042.mkv")
+        progress.advance(bytes: 41_200_000_000)
+        for _ in 0..<12_845 { progress.finishFile() }
+        now.withLock { $0 = 2_463 }
+        progress.advance(bytes: 82_000_000)
+        switch phase {
+        case "done": progress.end(.finished); job.isActive = false
+        case "failed": progress.end(.failed("The destination drive is full.")); job.isActive = false
+        default: break
+        }
+        transfers.append(job)
+    }
+    #endif
 }

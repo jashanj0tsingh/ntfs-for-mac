@@ -39,6 +39,100 @@ struct ScanningBar: View {
     }
 }
 
+/// Copy progress that fills as data lands, with a soft sheen sliding across the filled part while it moves.
+struct FillingBar: View {
+    var fraction: Double
+    var isMoving: Bool
+    var height: CGFloat = 7
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        GeometryReader { geo in
+            let filled = max(height, geo.size.width * min(max(fraction, 0), 1))
+            ZStack(alignment: .leading) {
+                Capsule().fill(palette.separator.color)
+                Capsule()
+                    .fill(LinearGradient(colors: [palette.accent.color, palette.accentSecondary.color], startPoint: .leading, endPoint: .trailing))
+                    .overlay(alignment: .leading) { if isMoving { Sheen(width: filled) } }
+                    .clipShape(Capsule())
+                    .frame(width: filled)
+                    .animation(.easeOut(duration: 0.4), value: filled)
+            }
+        }
+        .frame(height: height)
+        .accessibilityElement()
+        .accessibilityLabel("\(Int(fraction * 100)) percent copied")
+    }
+
+    private struct Sheen: View {
+        var width: CGFloat
+
+        var body: some View {
+            TimelineView(.animation(minimumInterval: 1 / 30)) { context in
+                let phase = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.8) / 1.8
+                let band = max(width * 0.35, 24)
+                LinearGradient(colors: [.white.opacity(0), .white.opacity(0.45), .white.opacity(0)], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: band)
+                    .offset(x: (width + band) * phase - band)
+            }
+            .allowsHitTesting(false)
+        }
+    }
+}
+
+/// Data done (green) against data left (soft red), with the percentage in the middle. Spins while the
+/// total is still being counted; shows a tick when done and a warning sign when the copy failed.
+struct ProgressRing: View {
+    var fraction: Double?
+    var label: String?
+    var state: TransferProgress.State
+    var lineWidth: CGFloat = 6
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        ZStack {
+            if let fraction {
+                Circle().stroke(palette.danger.color.opacity(0.22), lineWidth: lineWidth)
+                Circle()
+                    .trim(from: 0, to: min(max(fraction, 0), 1))
+                    .stroke(palette.success.color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .animation(.easeOut(duration: 0.4), value: fraction)
+            } else {
+                Circle().stroke(palette.separator.color, lineWidth: lineWidth)
+                TimelineView(.animation(minimumInterval: 1 / 30)) { context in
+                    let turn = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.2) / 1.2
+                    Circle()
+                        .trim(from: 0, to: 0.22)
+                        .stroke(palette.accent.color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                        .rotationEffect(.degrees(turn * 360 - 90))
+                }
+            }
+            center
+        }
+        .padding(lineWidth / 2)
+        .accessibilityElement()
+        .accessibilityLabel(label.map { "\($0) copied" } ?? "Counting")
+    }
+
+    @ViewBuilder private var center: some View {
+        switch state {
+        case .finished:
+            Image(systemName: "checkmark").font(.system(size: 17, weight: .bold)).foregroundStyle(palette.success.color)
+        case .failed:
+            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 16)).foregroundStyle(palette.danger.color)
+        default:
+            if let label {
+                Text(label).font(.system(size: 13, weight: .semibold, design: .rounded).monospacedDigit())
+                    .minimumScaleFactor(0.7)
+            } else {
+                Image(systemName: "magnifyingglass").font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(palette.secondaryText.color)
+            }
+        }
+    }
+}
+
 /// Thin used/free bar with the theme's violet→pink gradient.
 struct CapacityBar: View {
     var used: Double
