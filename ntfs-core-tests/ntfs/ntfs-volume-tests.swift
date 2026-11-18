@@ -1,0 +1,205 @@
+import XCTest
+@testable import NTFSCore
+
+/// End-to-end tests of libntfs-3g + ntfs-bridge.c + NTFSVolume against a real NTFS image.
+final class NTFSVolumeTests: XCTestCase {
+    func test_infoDescribesFreshVolume() throws {
+        let volume = try NTFSImage.make(in: self).mount()
+        let info = try volume.info()
+        XCTAssertEqual(info.label, "TESTNTFS")
+        XCTAssertEqual(info.version, "3.1")
+        XCTAssertEqual(info.clusterSize, 4096)
+        XCTAssertEqual(info.sectorSize, 512)
+        XCTAssertEqual(info.totalBytes, 64 * 1024 * 1024 - 4096, accuracy: 64 * 1024)
+        XCTAssertGreaterThan(info.freeBytes, 50 * 1024 * 1024)
+        XCTAssertFalse(info.isReadOnly)
+        XCTAssertFalse(info.wasDirty)
+    }
+
+    func test_rootHidesSystemFilesUnlessAsked() throws {
+        let volume = try NTFSImage.make(in: self).mount()
+        XCTAssertEqual(try volume.list("/").map(\.name), [])
+        XCTAssertTrue(try volume.list("/", showSystem: true).map(\.name).contains("$MFT"))
+    }
+
+    func test_createDirectoriesAndList() throws {
+        let volume = try NTFSImage.make(in: self).mount()
+        try volume.createDirectory("/Photos")
+        try volume.createDirectory("/Photos/2024")
+        try volume.createDirectory("/Photos")  // existing folder merges
+
+        let root = try volume.list("/")
+        XCTAssertEqual(root.map(\.name), ["Photos"])
+        XCTAssertTrue(root[0].isDirectory)
+        XCTAssertEqual(root[0].path, "/Photos")
+        XCTAssertEqual(try volume.list("/Photos").map(\.path), ["/Photos/2024"])
+    }
+
+    func test_writeReadRoundTripWithMetadata() throws {
+        let volume = try NTFSImage.make(in: self).mount()
+        let payload = randomData(3 * 1024 * 1024 + 123)  // odd size crosses chunk + sector boundaries
+        let modified = Date(timeIntervalSince1970: 1_700_000_000)
+
+        try volume.write(payload, to: "/blob.bin", chunk: 1_000_001, modified: modified)
+
+        XCTAssertEqual(try volume.read("/blob.bin"), payload)
+        let entry = try volume.stat("/blob.bin")
+        XCTAssertEqual(entry.size, Int64(payload.count))
+        XCTAssertEqual(entry.modified, modified)
+        XCTAssertFalse(entry.isDirectory)
+        XCTAssertEqual(entry.name, "blob.bin")
+    }
+
+    func test_tinyAndEmptyFiles() throws {
+        let volume = try NTFSImage.make(in: self).mount()
+        try volume.write(Data(), to: "/empty")
+        try volume.write(Data("hi".utf8), to: "/tiny")   // resident in the MFT record
+        XCTAssertEqual(try volume.read("/empty"), Data())
+        XCTAssertEqual(try volume.read("/tiny"), Data("hi".utf8))
+    }
+
+    func test_dataSurvivesRemount() throws {
+        let image = try NTFSImage.make(in: self)
+        let payload = randomData(700_000)
+        do {
+            let volume = try image.mount()
+            try volume.createDirectory("/keep")
+            try volume.write(payload, to: "/keep/file.dat")
+            try volume.close()
+        }
+        let again = try image.mount(readOnly: true)
+        XCTAssertEqual(try again.read("/keep/file.dat"), payload)
+    }
+
+    func test_overwriteReplacesContent() throws {
+        let volume = try NTFSImage.make(in: self).mount()
+        try volume.write(randomData(100_000), to: "/f")
+        try volume.write(Data("short".utf8), to: "/f")
+        XCTAssertEqual(try volume.read("/f"), Data("short".utf8))
+    }
+
+    func test_shortWriteIsTruncatedOnClose() throws {
+        let volume = try NTFSImage.make(in: self).mount()
+        let file = try volume.createFile("/partial", size: 10_000)
+        try Data(repeating: 7, count: 100).withUnsafeBytes { try file.write($0.baseAddress!, count: 100, at: 0) }
+        try file.close(modified: nil)
+        XCTAssertEqual(try volume.stat("/partial").size, 100)
+    }
+
+    func test_unicodeNamesRoundTrip() throws {
+        let volume = try NTFSImage.make(in: self).mount()
+        let decomposed = "Cafe\u{301} Привет 🌟.txt"
+        try volume.write(Data("x".utf8), to: "/" + decomposed)
+        let name = try XCTUnwrap(volume.list("/").first?.name)
+        XCTAssertEqual(name, decomposed, "canonically equivalent")
+        XCTAssertEqual(try volume.read("/" + name), Data("x".utf8))
+    }
+
+    func test_removeFilesAndFolders() throws {
+        let volume = try NTFSImage.make(in: self).mount()
+        try volume.createDirectory("/d")
+        try volume.createDirectory("/d/e")
+        try volume.write(Data("1".utf8), to: "/d/e/f")
+        try volume.write(Data("2".utf8), to: "/g")
+
+        XCTAssertThrowsError(try volume.remove("/d")) { XCTAssertEqual(($0 as? NTFSError)?.code, ENOTEMPTY) }
+        try volume.remove("/g")
+        try volume.removeRecursively("/d")
+        XCTAssertEqual(try volume.list("/"), [])
+        XCTAssertThrowsError(try volume.remove("/")) { XCTAssertEqual(($0 as? NTFSError)?.code, EPERM) }
+    }
+
+    func test_errorsCarryErrno() throws {
+        let volume = try NTFSImage.make(in: self).mount()
+        try volume.write(Data(), to: "/file")
+        XCTAssertThrowsError(try volume.list("/missing")) { XCTAssertEqual(($0 as? NTFSError)?.code, ENOENT) }
+        XCTAssertThrowsError(try volume.list("/file")) { XCTAssertEqual(($0 as? NTFSError)?.code, ENOTDIR) }
+        XCTAssertThrowsError(try volume.openFile("/missing")) { XCTAssertEqual(($0 as? NTFSError)?.code, ENOENT) }
+        XCTAssertThrowsError(try volume.createDirectory("/file")) { XCTAssertEqual(($0 as? NTFSError)?.code, EEXIST) }
+        try volume.createDirectory("/dir")
+        XCTAssertThrowsError(try volume.openFile("/dir")) { XCTAssertEqual(($0 as? NTFSError)?.code, EISDIR) }
+        XCTAssertThrowsError(try volume.createFile("/dir", size: 0)) { XCTAssertEqual(($0 as? NTFSError)?.code, EISDIR) }
+        XCTAssertThrowsError(try volume.createFile("/nope/x", size: 0)) { XCTAssertEqual(($0 as? NTFSError)?.code, ENOENT) }
+        XCTAssertThrowsError(try volume.createFile("relative", size: 0)) { XCTAssertEqual(($0 as? NTFSError)?.code, EINVAL) }
+    }
+
+    func test_readOnlyMountRefusesWrites() throws {
+        let volume = try NTFSImage.make(in: self).mount(readOnly: true)
+        XCTAssertTrue(try volume.info().isReadOnly)
+        XCTAssertThrowsError(try volume.createDirectory("/x")) { XCTAssertEqual(($0 as? NTFSError)?.code, EROFS) }
+        XCTAssertThrowsError(try volume.createFile("/x", size: 1)) { XCTAssertEqual(($0 as? NTFSError)?.code, EROFS) }
+        XCTAssertThrowsError(try volume.remove("/x")) { XCTAssertEqual(($0 as? NTFSError)?.code, EROFS) }
+    }
+
+    func test_preallocationFailsFastWhenVolumeIsFull() throws {
+        let volume = try NTFSImage.make(in: self).mount()
+        XCTAssertThrowsError(try volume.createFile("/huge", size: 200 * 1024 * 1024)) {
+            XCTAssertEqual(($0 as? NTFSError)?.code, ENOSPC)
+        }
+        XCTAssertEqual(try volume.list("/"), [], "failed create leaves nothing behind")
+    }
+
+    func test_eachDataByteIsWrittenToTheDeviceOnce() throws {
+        // Preallocation must not zero-fill: device writes ≈ payload + a little metadata.
+        let volume = try NTFSImage.make(in: self).mount()
+        let before = volume.ioStats()
+        try volume.write(randomData(8 * 1024 * 1024), to: "/big", chunk: 4 << 20)
+        try volume.sync()
+        let written = volume.ioStats().writeBytes - before.writeBytes
+        XCTAssertGreaterThanOrEqual(written, 8 * 1024 * 1024)
+        XCTAssertLessThan(written, 9 * 1024 * 1024)
+    }
+
+    func test_concurrentCallsAreSerialisedSafely() throws {
+        let volume = try NTFSImage.make(in: self).mount()
+        let payloads = (0..<8).map { _ in randomData(200_000) }
+        DispatchQueue.concurrentPerform(iterations: payloads.count) { i in
+            do { try volume.write(payloads[i], to: "/f\(i)", chunk: 65_536) } catch { XCTFail("\(error)") }
+        }
+        for (i, payload) in payloads.enumerated() { XCTAssertEqual(try volume.read("/f\(i)"), payload) }
+    }
+
+    func test_closeRefusesWhileFilesAreOpenAndIsIdempotent() throws {
+        let volume = try NTFSImage.make(in: self).mount()
+        try volume.write(Data("x".utf8), to: "/f")
+        let reader = try volume.openFile("/f")
+        XCTAssertThrowsError(try volume.close()) { XCTAssertEqual(($0 as? NTFSError)?.code, EBUSY) }
+        reader.close()
+        reader.close()
+        try volume.close()
+        try volume.close()
+        XCTAssertThrowsError(try volume.list("/")) { XCTAssertEqual(($0 as? NTFSError)?.code, EBADF) }
+    }
+
+    func test_volumeAndHandlesDoNotLeak() throws {
+        let volume = try NTFSImage.make(in: self).mount()
+        try volume.write(Data("x".utf8), to: "/f")
+        let reader = try volume.openFile("/f")
+        trackForMemoryLeaks(volume)
+        trackForMemoryLeaks(reader)
+        reader.close()
+    }
+
+    func test_mountRejectsBadDescriptorsAndNonNTFSData() throws {
+        XCTAssertThrowsError(try NTFSVolume.mount(fileDescriptor: -1, name: "bad", readOnly: true))
+        let junk = try makeTemporaryDirectory().appendingPathComponent("junk.img")
+        try Data(repeating: 0, count: 1 << 20).write(to: junk)
+        let fd = Darwin.open(junk.path, O_RDONLY)
+        XCTAssertThrowsError(try NTFSVolume.mount(fileDescriptor: fd, name: junk.path, readOnly: true))
+    }
+
+    func test_authopenPassesBackADescriptor() async throws {
+        // authopen only prompts when the caller can't open the path itself; a user-owned image needs no prompt.
+        let image = try NTFSImage.make(in: self)
+        let volume = try await NTFSVolume.open(device: image.url.path, writable: true)
+        XCTAssertEqual(try volume.info().label, "TESTNTFS")
+    }
+
+    func test_errorMessages() {
+        XCTAssertTrue(NTFSError(code: EPERM, operation: "mount").localizedDescription.contains("Windows"))
+        XCTAssertTrue(NTFSError(code: EACCES, operation: "authorize").localizedDescription.contains("authoriz"))
+        XCTAssertTrue(NTFSError(code: ENOSPC, operation: "copy").localizedDescription.contains("space"))
+        XCTAssertTrue(NTFSError(code: EROFS, operation: "write").localizedDescription.contains("read-only"))
+        XCTAssertTrue(NTFSError(code: ENOENT, operation: "open").localizedDescription.contains("No such file"))
+    }
+}
