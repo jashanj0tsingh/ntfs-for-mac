@@ -67,9 +67,14 @@ public final class WriteSessionManager {
     /// and the session is over.
     public func finishWriting(_ driveID: String, deviceNode: String? = nil) async throws {
         guard let session = sessions[driveID] else { return }
-        try session.volume.close()
+        try await Self.close(session.volume)
         sessions[driveID] = nil
         _ = try await runner.output(Self.diskutil, ["mount", deviceNode ?? session.device])
+    }
+
+    /// Flushing can take a while on a USB drive; never do it on the main thread.
+    private static func close(_ volume: NTFSVolume) async throws {
+        try await Task.detached(priority: .userInitiated) { try volume.close() }.value
     }
 
     /// Asks macOS to mount a drive it left unmounted.
@@ -80,7 +85,7 @@ public final class WriteSessionManager {
 
     public func eject(_ drive: Drive) async throws {
         if let session = sessions[drive.id] {
-            try session.volume.close()
+            try await Self.close(session.volume)
             sessions[drive.id] = nil
         }
         guard let whole = drive.wholeDisk else { throw WriteSessionError.noDevice }

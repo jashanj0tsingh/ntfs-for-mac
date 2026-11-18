@@ -185,6 +185,37 @@ final class NTFSVolumeTests: XCTestCase {
         XCTAssertNil(volume.latestInfo())
     }
 
+    func test_onceClosingStartsOtherOperationsFailAtOnceInsteadOfQueueing() throws {
+        let volume = try NTFSImage.make(in: self).mount()
+        let holding = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {                          // a long operation (e.g. folder totals) holds the lock
+            volume.lock.lock(); holding.signal(); release.wait(); volume.lock.unlock()
+        }
+        holding.wait()
+        let closed = expectation(description: "closed")
+        DispatchQueue.global().async { try? volume.close(); closed.fulfill() }
+        let deadline = Date().addingTimeInterval(2)
+        while !volume.isClosing && Date() < deadline { usleep(1_000) }
+
+        let started = Date()
+        XCTAssertThrowsError(try volume.list("/")) { XCTAssertEqual(($0 as? NTFSError)?.code, ECANCELED) }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 0.5, "didn't queue behind the lock")
+        release.signal()
+        wait(for: [closed], timeout: 5)
+        XCTAssertThrowsError(try volume.list("/"))
+    }
+
+    func test_aFailedCloseLeavesTheVolumeUsable() throws {
+        let volume = try NTFSImage.make(in: self).mount()
+        try volume.write(Data([1, 2, 3]), to: "/a.bin")
+        let reader = try volume.openFile("/a.bin")
+        XCTAssertThrowsError(try volume.close()) { XCTAssertEqual(($0 as? NTFSError)?.code, EBUSY) }
+        XCTAssertFalse(volume.isClosing)
+        XCTAssertNoThrow(try volume.list("/"))
+        reader.close()
+        try volume.close()
+    }
+
     func test_libntfs3gTraceLoggingIsOff() {
         // libntfs-3g built with DEBUG prints a line for every disk operation; it dominated real-drive copies.
         XCTAssertFalse(NTFSVolume.isLibraryTraceLoggingEnabled)

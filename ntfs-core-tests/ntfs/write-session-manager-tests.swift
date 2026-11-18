@@ -56,6 +56,25 @@ final class WriteSessionManagerTests: XCTestCase {
         XCTAssertEqual(runner.calls.map(\.1), [["unmount", "/dev/disk9s1"], ["mount", "/dev/disk9s1"]])
     }
 
+    func test_finishWritingClosesTheVolumeOffTheMainThread() async throws {
+        let runner = FakeCommandRunner()
+        for verb in ["unmount", "mount"] { runner.respond([verb, "/dev/disk9s1"], with: Data()) }
+        let sut = WriteSessionManager(runner: runner, opener: FakeOpener(image: try NTFSImage.make(in: self)))
+        let volume = try await sut.enableWriting(.stub(id: "disk9s1"))
+        let released = Recorder<Date>()
+        let holding = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {                          // another user of the volume, mid-operation
+            volume.lock.lock(); holding.signal(); usleep(600_000); released.append(Date()); volume.lock.unlock()
+        }
+        await withCheckedContinuation { done in DispatchQueue.global().async { holding.wait(); done.resume() } }
+        let finishing = Task { try await sut.finishWriting("disk9s1") }
+        try await Task.sleep(for: .milliseconds(100))
+        let mainActorFree = Date()                              // we got the main actor back while close waited
+        try await finishing.value
+        XCTAssertLessThan(mainActorFree, try XCTUnwrap(released.values.first), "the UI thread wasn't blocked by close()")
+    }
+
+
     func test_nonNTFSOrDevicelessDrivesAreRejected() async {
         let sut = WriteSessionManager(runner: FakeCommandRunner(), opener: FakeOpener(image: nil))
         do { _ = try await sut.enableWriting(.stub(fileSystem: .exfat)); XCTFail("expected throw") }

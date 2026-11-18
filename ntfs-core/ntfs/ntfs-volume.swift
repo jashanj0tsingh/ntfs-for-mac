@@ -46,6 +46,7 @@ public final class NTFSVolume: @unchecked Sendable {
     public let name: String
     let lock = NSLock()
     private let lastInfo = Mutex<NTFSVolumeInfo?>(nil)
+    private let closing = Mutex(false)
     private var handle: OpaquePointer?
     private var openFiles = 0
 
@@ -81,11 +82,18 @@ public final class NTFSVolume: @unchecked Sendable {
     // MARK: Serialised access
 
     func withHandle<T>(_ operation: String, _ body: (OpaquePointer) throws -> T) throws -> T {
-        try lock.withLock {
+        // Once closing has started, fail at once rather than queue: the lock isn't fair, so a busy walker
+        // (e.g. folder totals) could otherwise keep winning it and hold up close() indefinitely.
+        if isClosing { throw NTFSError(code: ECANCELED, operation: operation) }
+        return try lock.withLock {
+            if isClosing { throw NTFSError(code: ECANCELED, operation: operation) }
             guard let handle else { throw NTFSError(code: EBADF, operation: operation) }
             return try body(handle)
         }
     }
+
+    /// True while close() is in progress.
+    var isClosing: Bool { closing.withLock { $0 } }
 
     static func check(_ rc: Int32, _ operation: String) throws {
         if rc != 0 { throw NTFSError(code: rc, operation: operation) }
@@ -137,8 +145,12 @@ public final class NTFSVolume: @unchecked Sendable {
     }
 
     /// Flushes and unmounts. Safe to call more than once; refuses while files are open.
+    /// Flushes and unmounts. Other operations fail with ECANCELED from the moment this starts; it waits only for
+    /// the one in progress. Throws EBUSY (and leaves the volume usable) while files are open.
     public func close() throws {
+        closing.withLock { $0 = true }
         try lock.withLock {
+            defer { closing.withLock { $0 = false } }   // done: closed (EBADF from now on) or still open (EBUSY)
             guard let handle else { return }
             guard openFiles == 0 else { throw NTFSError(code: EBUSY, operation: "unmount") }
             self.handle = nil
