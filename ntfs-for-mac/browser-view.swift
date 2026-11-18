@@ -132,6 +132,13 @@ struct BrowserView: View {
         if !items.isEmpty {
             Button("Copy") { model.copy(items, from: browser) }
         }
+        // Only while a copy that includes these items hasn't reached them yet.
+        let skippable = items.filter { model.canSkip($0, in: browser) }
+        if !skippable.isEmpty {
+            Button(skippable.count == 1 ? "Skip in Current Copy" : "Skip \(skippable.count) Items in Current Copy") {
+                for item in skippable { model.skip(item, in: browser) }
+            }
+        }
         if browser.isWritable {
             Button("Paste") { Task { await model.paste(into: browser) } }.disabled(!model.canPaste(into: browser))
             Button("New Folder") { Task { await browser.createFolder() } }
