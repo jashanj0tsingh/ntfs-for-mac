@@ -196,7 +196,7 @@ public final class TransferProgress: Sendable {
             var s = inner.snapshot, meter = inner.meter
             body(&s, &meter, &inner)
             inner.meter = meter
-            Self.settleTotals(&s, inner)
+            Self.settleTotals(&s, inner, now)
             inner.snapshot = s
             return (Self.stamped(inner, now), inner.onChange)
         }
@@ -205,7 +205,7 @@ public final class TransferProgress: Sendable {
 
     /// The walk's own count once it's complete (exact); else the finished count ahead, less what was skipped since;
     /// else whichever has found more so far, still growing.
-    private static func settleTotals(_ s: inout Snapshot, _ inner: Inner) {
+    private static func settleTotals(_ s: inout Snapshot, _ inner: Inner, _ now: TimeInterval) {
         let totals: Totals
         if inner.walkDone {
             totals = inner.walked
@@ -222,8 +222,12 @@ public final class TransferProgress: Sendable {
         s.totalFiles = max(totals.files, 0)
         s.totalBytes = max(totals.bytes, 0)
         s.isScanning = s.state == .running && !inner.walkDone && !inner.countDone
-        s.secondsRemaining = s.state == .running && !s.isScanning
-            ? inner.meter.secondsRemaining(forBytes: max(s.totalBytes - s.completedBytes, 0)) : nil
+        // Time left from the average since the first byte, not the 3-second speed: a run of tiny files can stall
+        // the speed at zero for minutes, and big files would swing it the other way.
+        let sending = inner.firstByteAt.map { now - $0 } ?? 0
+        let average = sending > 0 ? Double(s.completedBytes) / sending : 0
+        s.secondsRemaining = s.state == .running && !s.isScanning && average > 0
+            ? Double(max(s.totalBytes - s.completedBytes, 0)) / average : nil
     }
 
     private static func hasSkippedAncestor(_ path: String, _ inner: Inner) -> Bool {

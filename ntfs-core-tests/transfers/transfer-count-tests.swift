@@ -83,6 +83,17 @@ final class TransferCountTests: XCTestCase {
         XCTAssertEqual(progress.snapshot.elapsed, 90)
     }
 
+    func test_timeLeftUsesTheAverageSinceTheFirstByteSoSlowStretchesDontBlankIt() {
+        let now = Recorder<TimeInterval>()
+        let progress = TransferProgress(clock: { now.values.last ?? 0 })
+        now.append(0); progress.beginScanning()
+        progress.counted(files: 10, bytes: 1_000)
+        progress.finishCounting()
+        now.append(10); progress.advance(bytes: 100)
+        now.append(20); progress.advance(bytes: 100)          // 200 bytes in the 10 s since the first byte
+        XCTAssertEqual(progress.snapshot.secondsRemaining ?? -1, 40, accuracy: 0.001, "800 bytes left at 20 B/s")
+    }
+
     // MARK: The count itself
 
     func test_countAddsUpFilesLikeTheCopyWouldAndRemembersEachFolder() throws {
