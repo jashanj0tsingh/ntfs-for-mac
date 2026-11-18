@@ -73,7 +73,8 @@ public final class AppModel {
             }
         }
         drives = [driveListing.macDrive()] + externals
-        browsers = browsers.filter { key, _ in drives.contains { key.hasPrefix($0.id + "#") } }
+        let live = Set(drives.compactMap(browserKey))
+        browsers = browsers.filter { live.contains($0.key) }     // drop browsers bound to closed volumes or old mounts
         if selectedDrive == nil {
             selectedDriveID = externals.first(where: { $0.fileSystem == .ntfs })?.id ?? drives.first?.id
         }
@@ -85,7 +86,7 @@ public final class AppModel {
 
     /// The browser for a drive: the in-process volume during a write session, otherwise macOS's own mount.
     public func browser(for drive: Drive) -> BrowserModel? {
-        let key = "\(drive.id)#\(isWriting(drive))"
+        guard let key = browserKey(drive) else { return nil }
         if let cached = browsers[key] { return cached }
         let browser: BrowserModel
         if let volume = sessions.volume(for: drive.id) {
@@ -97,6 +98,13 @@ public final class AppModel {
         }
         browsers[key] = browser
         return browser
+    }
+
+    /// Identifies what a browser is bound to — this session's volume, or the current mount point — so a
+    /// new session or a remount never reuses a browser holding a closed volume or a stale path.
+    private func browserKey(_ drive: Drive) -> String? {
+        if let volume = sessions.volume(for: drive.id) { return "\(drive.id)#volume-\(ObjectIdentifier(volume).hashValue)" }
+        return drive.mountPoint.map { "\(drive.id)#mount-\($0.path)" }
     }
 
     public func enableWriting(_ drive: Drive) async {

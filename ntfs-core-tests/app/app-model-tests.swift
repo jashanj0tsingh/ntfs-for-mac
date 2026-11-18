@@ -166,6 +166,32 @@ final class AppModelTests: XCTestCase {
         XCTAssertNil(sut.errorMessage)
     }
 
+    func test_reenablingWritingBrowsesTheNewVolume() async throws {
+        let sut = makeSUT(externals: [.stub(id: "disk5s1")], image: try NTFSImage.make(in: self))
+        await sut.refresh()
+        let drive = sut.selectedDrive!
+        await sut.enableWriting(drive)
+        let first = try XCTUnwrap(sut.browser(for: drive))
+        await sut.finishWriting(drive)
+        await sut.enableWriting(drive)
+
+        let second = try XCTUnwrap(sut.browser(for: drive))
+        await second.reload()
+        XCTAssertFalse(first === second)
+        XCTAssertNil(second.errorMessage)
+    }
+
+    func test_remountedDriveBrowsesItsNewMountPoint() async throws {
+        let (a, b) = (try makeTemporaryDirectory(), try makeTemporaryDirectory())
+        let listing = FakeDriveListing(home: home, externals: [.stub(id: "disk5s1", mountPoint: a)])
+        let sut = makeSUT(listing: listing, image: nil)
+        await sut.refresh()
+        XCTAssertEqual(sut.browser(for: sut.selectedDrive!)?.currentPath, a.path)
+        listing.externals = [.stub(id: "disk5s1", mountPoint: b)]
+        await sut.refresh()
+        XCTAssertEqual(sut.browser(for: sut.selectedDrive!)?.currentPath, b.path)
+    }
+
     func test_ejectRefusesWhileCopying() async throws {
         let sut = makeSUT(externals: [.stub(id: "disk5s1")], image: try NTFSImage.make(in: self))
         await sut.refresh()
