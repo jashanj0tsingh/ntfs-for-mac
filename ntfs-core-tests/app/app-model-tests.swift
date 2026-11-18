@@ -393,7 +393,7 @@ final class AppModelInspectorTests: XCTestCase {
 
 @MainActor
 final class AppModelTerminationTests: XCTestCase {
-    func test_prepareForTerminationCancelsCopiesThenFlushesAndClosesVolumes() async throws {
+    func test_quitCancelsCopiesThenFlushesClosesAndHandsDrivesBack() async throws {
         let home = try makeTemporaryDirectory()
         try randomData(30 * 1024 * 1024).write(to: home.appendingPathComponent("big.bin"))
         let board = NSPasteboard(name: .init("terminate-\(UUID())"))
@@ -411,20 +411,22 @@ final class AppModelTerminationTests: XCTestCase {
         let maybeJob = await sut.importURLs([home.appendingPathComponent("big.bin")], into: ntfs)
         let job = try XCTUnwrap(maybeJob)
 
-        await sut.prepareForTermination()
+        // What the app delegate's run-loop timer does while AppKit waits to terminate.
+        let deadline = Date().addingTimeInterval(10)
+        while !sut.readyToTerminate() && Date() < deadline { usleep(10_000) }
 
-        XCTAssertFalse(job.isActive)
+        XCTAssertTrue(sut.readyToTerminate(), "stays ready; safe to call again")
+        XCTAssertTrue(job.progress.isCancelled)
         XCTAssertFalse(sut.isWriting(drive))
+        XCTAssertEqual(runner.launches, [["mount", "/dev/disk5s1"]], "drive handed back to macOS exactly once")
         // The volume was cleanly unmounted: it remounts, and no half-written file is left behind.
         let reopened = try image.mount(readOnly: true)
         XCTAssertFalse(try reopened.info().wasDirty)
         let leftovers = try reopened.list("/")
         XCTAssertTrue(leftovers.isEmpty || leftovers.allSatisfy { $0.size == 30 * 1024 * 1024 }, "either cancelled cleanly or finished")
+        await job.finished()
     }
-}
 
-@MainActor
-final class AppModelQuitPollingTests: XCTestCase {
     func test_cancelAllTransfersAndPollUntilStoppedWithoutTheMainQueue() async throws {
         let home = try makeTemporaryDirectory()
         try randomData(40 * 1024 * 1024).write(to: home.appendingPathComponent("big.bin"))

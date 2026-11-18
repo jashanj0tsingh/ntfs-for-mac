@@ -40,18 +40,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         MainActor.assumeIsolated {
-            guard let model else { return .terminateNow }
-            model.cancelAllTransfers()
-            if model.transfersHaveStopped {
-                model.shutdown()
-                return .terminateNow
-            }
+            guard let model, !model.readyToTerminate() else { return .terminateNow }
             // AppKit now spins a nested loop in modal-panel mode; the main queue may not drain, so poll
-            // thread-safe progress from a run-loop timer instead of awaiting main-actor work.
+            // from a run-loop timer instead of awaiting main-actor work.
             let timer = Timer(timeInterval: 0.05, repeats: true) { timer in
                 let done = MainActor.assumeIsolated { () -> Bool in
-                    guard model.transfersHaveStopped else { return false }
-                    model.shutdown()
+                    guard model.readyToTerminate() else { return false }
                     sender.reply(toApplicationShouldTerminate: true)
                     return true
                 }

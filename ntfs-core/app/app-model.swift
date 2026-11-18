@@ -158,17 +158,21 @@ public final class AppModel {
         }
     }
 
-    /// Quit path: cancel copies, wait for their threads to let go of every file, then flush and close.
-    public func prepareForTermination() async {
-        for job in transfers { job.cancel() }
-        for job in transfers { await job.finished() }
+    /// The quit path. Cancels every copy; once they have all let go of their files, flushes and closes every
+    /// volume and hands the drives back to macOS. Returns true when the app may exit.
+    /// Synchronous and repeatable: the app delegate polls it from a run-loop timer while AppKit waits to
+    /// terminate, when the main queue may not drain.
+    public func readyToTerminate() -> Bool {
+        cancelAllTransfers()
+        guard transfersHaveStopped else { return false }
         shutdown()
-        writingDriveIDs.removeAll()
+        return true
     }
 
-    /// Releases every drive synchronously (app termination).
+    /// Releases every drive synchronously.
     public func shutdown() {
         sessions.closeAll()
+        writingDriveIDs.removeAll()
         previews.purge()
     }
 
