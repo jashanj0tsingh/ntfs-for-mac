@@ -56,6 +56,8 @@ public final class AppModel {
     public var errorMessage: String?
     private var activities: [String: DriveActivity] = [:]
     @ObservationIgnored private var lastUsage: [String: DriveUsage] = [:]
+    /// Free space re-read while a copy uses the drive, so its header follows the copy.
+    private var freshUsage: [String: DriveUsage] = [:]
     public private(set) var transfers: [TransferJob] = []
     private var writingDriveIDs: Set<String> = []
 
@@ -66,17 +68,20 @@ public final class AppModel {
     @ObservationIgnored private let log: TransferLogging
     @ObservationIgnored private let logInterval: TimeInterval
     @ObservationIgnored private let liveRefreshInterval: Duration
+    @ObservationIgnored private let volumes: VolumeProbing
     @ObservationIgnored private var browsers: [String: BrowserModel] = [:]
     @ObservationIgnored private var clipboard: (store: FileStore, paths: [String], changeCount: Int)?
 
     /// `logInterval`: seconds between heartbeat lines while a copy runs. `liveRefreshInterval`: how often a folder
-    /// being copied into is re-listed, so new items appear while the copy runs.
+    /// being copied into is re-listed (and the free space of the drives it uses re-read), so the window follows the
+    /// copy. `volumes` reads free space of drives macOS has mounted.
     public init(drives: DriveListing = DriveService(), sessions: WriteSessionManager = WriteSessionManager(),
                 pasteboard: PasteboardClient = SystemPasteboard(), previews: PreviewStager = PreviewStager(),
                 log: TransferLogging = SystemTransferLog(), logInterval: TimeInterval = 5,
-                liveRefreshInterval: Duration = .seconds(2)) {
+                liveRefreshInterval: Duration = .seconds(2), volumes: VolumeProbing = StatfsVolumeProbe()) {
         self.driveListing = drives; self.sessions = sessions; self.pasteboard = pasteboard; self.previews = previews
         self.log = log; self.logInterval = logInterval; self.liveRefreshInterval = liveRefreshInterval
+        self.volumes = volumes
     }
 
     public var selectedDrive: Drive? { drives.first { $0.id == selectedDriveID } }
@@ -107,6 +112,8 @@ public final class AppModel {
             }
         }
         drives = [driveListing.macDrive()] + externals
+        // The new listing's figures are current again, except for drives a running copy is still filling.
+        freshUsage = freshUsage.filter { id, _ in transfers.contains { $0.isActive && $0.driveIDs.contains(id) } }
         let live = Set(drives.compactMap(browserKey))
         browsers = browsers.filter { live.contains($0.key) }     // drop browsers bound to closed volumes or old mounts
         if selectedDrive == nil {
@@ -123,12 +130,32 @@ public final class AppModel {
     /// Live figures from the write session or macOS's mount; otherwise the last ones seen, so the header keeps its
     /// capacity bar while the drive is briefly unmounted. Nil if never seen mounted.
     public func usage(for drive: Drive) -> DriveUsage? {
+        let fresh = freshUsage[drive.id]          // read first: a copy updating it redraws whoever shows this
         if let info = volumeInfo(for: drive), info.totalBytes > 0 {
             lastUsage[drive.id] = DriveUsage(total: info.totalBytes, free: info.freeBytes)
+        } else if let fresh {
+            lastUsage[drive.id] = fresh
         } else if drive.isMounted, drive.totalBytes > 0 {
             lastUsage[drive.id] = DriveUsage(total: drive.totalBytes, free: drive.freeBytes)
         }
         return lastUsage[drive.id]
+    }
+
+    /// Re-reads the free space of drives a copy is using: from the write session if open, else from macOS's mount.
+    private func refreshUsage(of driveIDs: Set<String>) async {
+        let volumes = volumes
+        for drive in drives where driveIDs.contains(drive.id) {
+            let usage: DriveUsage?
+            if let info = volumeInfo(for: drive), info.totalBytes > 0 {
+                usage = DriveUsage(total: info.totalBytes, free: info.freeBytes)
+            } else if let mount = drive.mountPoint {
+                usage = await Task.detached { volumes.stats(at: mount) }.value
+                    .flatMap { $0.totalBytes > 0 ? DriveUsage(total: $0.totalBytes, free: $0.freeBytes) : nil }
+            } else {
+                usage = nil
+            }
+            if let usage, freshUsage[drive.id] != usage { freshUsage[drive.id] = usage }
+        }
     }
 
     /// The browser for a drive: the in-process volume during a write session, otherwise macOS's own mount.
@@ -327,6 +354,7 @@ public final class AppModel {
                     try? await Task.sleep(for: interval)
                     guard !Task.isCancelled, let self else { return }
                     await self.reloadBrowsers(on: destination, under: directory)
+                    await self.refreshUsage(of: job.driveIDs)
                 }
             }
             let failure = await work.value
@@ -335,6 +363,7 @@ public final class AppModel {
             guard let self else { return }
             if failure == nil || progress.snapshot.state == .cancelled { self.dismiss(job) }
             await self.reloadBrowsers(on: destination, under: directory)
+            await self.refreshUsage(of: job.driveIDs)
         }
         return job
     }

@@ -477,6 +477,38 @@ final class AppModelTests: XCTestCase {
         await job.finished()
     }
 
+    func test_aDrivesFreeSpaceUpdatesWhileACopyWritesToIt() async throws {
+        let root = try makeTemporaryDirectory().appendingPathComponent("Root")
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Slow"), withIntermediateDirectories: true)
+        try randomData(10_000).write(to: root.appendingPathComponent("first.bin"))
+        let source = GatedStore(gating: root.appendingPathComponent("Slow").path)      // the copy stalls here
+        let probe = FakeVolumeProbe(free: 50)
+        let sut = AppModel(drives: FakeDriveListing(home: home, externals: []),
+                           sessions: WriteSessionManager(runner: FakeCommandRunner(), opener: FakeOpener(image: nil)),
+                           pasteboard: SystemPasteboard(board),
+                           previews: PreviewStager(cacheDirectory: home.appendingPathComponent(".previews")),
+                           log: RecordingTransferLog(), liveRefreshInterval: .milliseconds(50), volumes: probe)
+        await sut.refresh()
+        let mac = sut.drives[0]
+        XCTAssertEqual(sut.usage(for: mac)?.free, 50)
+        let redrawn = Recorder<Bool>()
+        withObservationTracking { _ = sut.usage(for: mac) } onChange: { redrawn.append(true) }
+
+        let job = sut.startTransfer(sources: [root.path], from: source, into: home.path,
+                                    on: LocalFileStore(), title: "t")
+        await source.waitUntilGateIsHit()
+        probe.free = 30                                                              // the copy has used 20 bytes
+        let deadline = Date().addingTimeInterval(3)
+        while sut.usage(for: mac)?.free != 30 && Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+
+        XCTAssertTrue(job.isActive, "copy still running")
+        XCTAssertEqual(sut.usage(for: mac)?.free, 30)
+        XCTAssertEqual(sut.usage(for: mac)?.total, 100)
+        XCTAssertFalse(redrawn.values.isEmpty, "the header is told to redraw")
+        source.openGate()
+        await job.finished()
+    }
+
     func test_skipInCurrentCopyIsOfferedOnlyForItemsTheCopyHasNotReached() async throws {
         let src = home.appendingPathComponent("Src")
         let a = src.appendingPathComponent("A")
@@ -563,6 +595,16 @@ final class RecordingTransferLog: TransferLogging, @unchecked Sendable {
     private let recorder = Recorder<String>()
     func log(_ line: String) { recorder.append(line) }
     var lines: [String] { recorder.values }
+}
+
+final class FakeVolumeProbe: VolumeProbing, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _free: Int64
+    var free: Int64 { get { lock.withLock { _free } } set { lock.withLock { _free = newValue } } }
+    init(free: Int64) { _free = free }
+    func stats(at url: URL) -> VolumeStats? {
+        VolumeStats(isReadOnly: false, totalBytes: 100, freeBytes: free, fileSystemTypeName: "apfs")
+    }
 }
 
 final class FakeDriveListing: DriveListing, @unchecked Sendable {
