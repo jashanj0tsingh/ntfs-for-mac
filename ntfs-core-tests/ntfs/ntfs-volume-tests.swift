@@ -171,6 +171,20 @@ final class NTFSVolumeTests: XCTestCase {
         XCTAssertThrowsError(try volume.list("/")) { XCTAssertEqual(($0 as? NTFSError)?.code, EBADF) }
     }
 
+    func test_latestInfoNeverWaitsForTheLockAndFallsBackToTheLastKnownFigures() throws {
+        let volume = try NTFSImage.make(in: self).mount()
+        XCTAssertEqual(volume.latestInfo()?.label, "TESTNTFS")          // lock free: fresh figures
+        let answered = expectation(description: "latestInfo answered")
+        nonisolated(unsafe) var label: String?
+        volume.lock.lock()                                               // a copy is mid-write
+        DispatchQueue.global().async { label = volume.latestInfo()?.label; answered.fulfill() }
+        wait(for: [answered], timeout: 1)
+        volume.lock.unlock()
+        XCTAssertEqual(label, "TESTNTFS")
+        try volume.close()
+        XCTAssertNil(volume.latestInfo())
+    }
+
     func test_volumeAndHandlesDoNotLeak() throws {
         let volume = try NTFSImage.make(in: self).mount()
         try volume.write(Data("x".utf8), to: "/f")

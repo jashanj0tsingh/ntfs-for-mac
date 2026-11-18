@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 internal import NTFSBridge
 
 public struct NTFSError: Error, Equatable, LocalizedError {
@@ -44,6 +45,7 @@ public struct NTFSIOStats: Equatable, Sendable {
 public final class NTFSVolume: @unchecked Sendable {
     public let name: String
     let lock = NSLock()
+    private let lastInfo = Mutex<NTFSVolumeInfo?>(nil)
     private var handle: OpaquePointer?
     private var openFiles = 0
 
@@ -94,15 +96,29 @@ public final class NTFSVolume: @unchecked Sendable {
     // MARK: Volume
 
     public func info() throws -> NTFSVolumeInfo {
-        try withHandle("read drive info") { h in
-            var i = nb_info()
-            try Self.check(nb_get_info(h, &i), "read drive info")
-            let label = withUnsafeBytes(of: i.label) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-            return NTFSVolumeInfo(label: label, version: "\(i.major_ver).\(i.minor_ver)", clusterSize: Int(i.cluster_size),
-                                  sectorSize: Int(i.sector_size), mftRecordSize: Int(i.mft_record_size),
-                                  totalBytes: i.total_bytes, freeBytes: i.free_bytes,
-                                  isReadOnly: i.read_only != 0, wasDirty: i.was_dirty != 0)
-        }
+        let info = try withHandle("read drive info", Self.readInfo)
+        lastInfo.withLock { $0 = info }
+        return info
+    }
+
+    /// For the UI: fresh figures when the volume is idle, otherwise the last known ones. It never waits for
+    /// the lock, which a copy holds for each chunk it writes. Nil once the volume is closed.
+    public func latestInfo() -> NTFSVolumeInfo? {
+        guard lock.try() else { return lastInfo.withLock { $0 } }
+        defer { lock.unlock() }
+        guard let handle, let info = try? Self.readInfo(handle) else { return nil }
+        lastInfo.withLock { $0 = info }
+        return info
+    }
+
+    private static func readInfo(_ h: OpaquePointer) throws -> NTFSVolumeInfo {
+        var i = nb_info()
+        try check(nb_get_info(h, &i), "read drive info")
+        let label = withUnsafeBytes(of: i.label) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        return NTFSVolumeInfo(label: label, version: "\(i.major_ver).\(i.minor_ver)", clusterSize: Int(i.cluster_size),
+                              sectorSize: Int(i.sector_size), mftRecordSize: Int(i.mft_record_size),
+                              totalBytes: i.total_bytes, freeBytes: i.free_bytes,
+                              isReadOnly: i.read_only != 0, wasDirty: i.was_dirty != 0)
     }
 
     public func ioStats() -> NTFSIOStats {

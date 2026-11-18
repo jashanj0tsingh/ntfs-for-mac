@@ -82,7 +82,7 @@ public final class AppModel {
 
     public func isWriting(_ drive: Drive) -> Bool { writingDriveIDs.contains(drive.id) }
 
-    public func volumeInfo(for drive: Drive) -> NTFSVolumeInfo? { try? sessions.volume(for: drive.id)?.info() }
+    public func volumeInfo(for drive: Drive) -> NTFSVolumeInfo? { sessions.volume(for: drive.id)?.latestInfo() }
 
     /// The browser for a drive: the in-process volume during a write session, otherwise macOS's own mount.
     public func browser(for drive: Drive) -> BrowserModel? {
