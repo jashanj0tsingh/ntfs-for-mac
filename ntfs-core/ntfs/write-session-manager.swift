@@ -62,13 +62,20 @@ public final class WriteSessionManager {
         }
     }
 
-    /// Flushes, unmounts and gives the drive back to macOS (read-only, visible in Finder again).
+    /// Flushes and closes the volume, then asks macOS to mount it again (read-only, visible in Finder). macOS may
+    /// take a while: it checks the volume first. If that mount fails, this throws, but the changes are already saved
+    /// and the session is over.
     public func finishWriting(_ driveID: String, deviceNode: String? = nil) async throws {
         guard let session = sessions[driveID] else { return }
         try session.volume.close()
         sessions[driveID] = nil
-        let device = deviceNode ?? session.device
-        _ = try? await runner.run(Self.diskutil, ["mount", device])
+        _ = try await runner.output(Self.diskutil, ["mount", deviceNode ?? session.device])
+    }
+
+    /// Asks macOS to mount a drive it left unmounted.
+    public func mount(_ drive: Drive) async throws {
+        guard let device = drive.deviceNode else { throw WriteSessionError.noDevice }
+        _ = try await runner.output(Self.diskutil, ["mount", device])
     }
 
     public func eject(_ drive: Drive) async throws {

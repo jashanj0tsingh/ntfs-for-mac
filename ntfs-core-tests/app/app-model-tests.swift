@@ -55,7 +55,7 @@ final class AppModelTests: XCTestCase {
         await sut.enableWriting(drive)
 
         XCTAssertNil(sut.errorMessage)
-        XCTAssertNil(sut.busyMessage)
+        XCTAssertEqual(sut.activity(for: drive), .idle)
         XCTAssertTrue(sut.isWriting(drive))
         let browser = try XCTUnwrap(sut.browser(for: drive))
         XCTAssertEqual(browser.currentPath, "/")
@@ -190,6 +190,78 @@ final class AppModelTests: XCTestCase {
         listing.externals = [.stub(id: "disk5s1", mountPoint: b)]
         await sut.refresh()
         XCTAssertEqual(sut.browser(for: sut.selectedDrive!)?.currentPath, b.path)
+    }
+
+    func test_whileThePasswordPromptIsUpTheDriveShowsAsOpening() async throws {
+        let opener = GatedOpener(image: try NTFSImage.make(in: self))
+        let sut = makeSUT(listing: FakeDriveListing(home: home, externals: [.stub(id: "disk5s1")]), runner: makeRunner(), opener: opener)
+        await sut.refresh()
+        let drive = sut.selectedDrive!
+        let enabling = Task { await sut.enableWriting(drive) }
+        await opener.gate.waitUntilHit()
+        XCTAssertEqual(sut.activity(for: drive), .openingForWriting)
+        opener.gate.open()
+        await enabling.value
+        XCTAssertEqual(sut.activity(for: drive), .idle)
+        XCTAssertTrue(sut.isWriting(drive))
+    }
+
+    func test_afterFinishWritingTheDriveShowsAsHandedBackUntilMacOSHasMountedIt() async throws {
+        let runner = GatedRunner(gating: ["mount", "/dev/disk5s1"])
+        runner.inner.respond(["unmount", "/dev/disk5s1"], with: Data())
+        runner.inner.respond(["mount", "/dev/disk5s1"], with: Data())
+        let sut = makeSUT(listing: FakeDriveListing(home: home, externals: [.stub(id: "disk5s1")]), runner: runner,
+                          opener: FakeOpener(image: try NTFSImage.make(in: self)))
+        await sut.refresh()
+        let drive = sut.selectedDrive!
+        await sut.enableWriting(drive)
+        let finishing = Task { await sut.finishWriting(drive) }
+        await runner.gate.waitUntilHit()                      // macOS is checking the volume
+        XCTAssertEqual(sut.activity(for: drive), .handingBack)
+        runner.gate.open()
+        await finishing.value
+        XCTAssertEqual(sut.activity(for: drive), .idle)
+        XCTAssertFalse(sut.isWriting(drive))
+        XCTAssertNil(sut.errorMessage)
+    }
+
+    func test_aFailedRemountIsReportedInsteadOfIgnored() async throws {
+        let runner = makeRunner()
+        runner.respond(["mount", "/dev/disk5s1"], with: Data(), status: 1)
+        let sut = makeSUT(listing: FakeDriveListing(home: home, externals: [.stub(id: "disk5s1")]), runner: runner,
+                          opener: FakeOpener(image: try NTFSImage.make(in: self)))
+        await sut.refresh()
+        let drive = sut.selectedDrive!
+        await sut.enableWriting(drive)
+        await sut.finishWriting(drive)
+        XCTAssertFalse(sut.isWriting(drive), "the session is closed and saved either way")
+        XCTAssertEqual(sut.activity(for: drive), .idle)
+        XCTAssertEqual(sut.errorMessage, "Your changes to “Stub” are saved, but macOS couldn’t mount it again (Command failed (1).). Click Mount, or unplug and reconnect it.")
+    }
+
+    func test_mountAsksMacOSToMountTheDrive() async throws {
+        let runner = makeRunner()
+        let sut = makeSUT(listing: FakeDriveListing(home: home, externals: [.stub(id: "disk5s1", mountPoint: nil)]), runner: runner,
+                          opener: FakeOpener(image: nil))
+        await sut.refresh()
+        await sut.mount(sut.selectedDrive!)
+        XCTAssertEqual(runner.calls.last?.1, ["mount", "/dev/disk5s1"])
+        XCTAssertNil(sut.errorMessage)
+
+        runner.respond(["mount", "/dev/disk5s1"], with: Data(), status: 1)
+        await sut.mount(sut.selectedDrive!)
+        XCTAssertEqual(sut.errorMessage, "macOS couldn’t mount “Stub”: Command failed (1).")
+    }
+
+    func test_capacityStaysKnownWhileTheDriveIsBrieflyUnmounted() async throws {
+        let listing = FakeDriveListing(home: home, externals: [.stub(id: "disk5s1", total: 1_000, free: 400)])
+        let sut = makeSUT(listing: listing, image: nil)
+        await sut.refresh()
+        XCTAssertEqual(sut.usage(for: sut.selectedDrive!), DriveUsage(total: 1_000, free: 400))
+        listing.externals = [.stub(id: "disk5s1", total: 1_000, free: 0, mountPoint: nil)]   // unmounted: no free-space figure
+        await sut.refresh()
+        XCTAssertEqual(sut.usage(for: sut.selectedDrive!), DriveUsage(total: 1_000, free: 400), "last known figures")
+        XCTAssertNil(makeSUT(externals: []).usage(for: .stub(id: "disk7s1", mountPoint: nil)), "never seen mounted: unknown")
     }
 
     func test_ejectRefusesWhileCopying() async throws {
@@ -353,13 +425,21 @@ final class AppModelTests: XCTestCase {
     }
 
     private func makeSUT(listing: FakeDriveListing, image: NTFSImage?) -> AppModel {
+        makeSUT(listing: listing, runner: makeRunner(), opener: FakeOpener(image: image))
+    }
+
+    private func makeSUT(listing: FakeDriveListing, runner: CommandRunning, opener: NTFSVolumeOpening) -> AppModel {
+        AppModel(drives: listing,
+                 sessions: WriteSessionManager(runner: runner, opener: opener),
+                 pasteboard: SystemPasteboard(board),
+                 previews: PreviewStager(cacheDirectory: home.appendingPathComponent(".previews")))
+    }
+
+    private func makeRunner() -> FakeCommandRunner {
         let runner = FakeCommandRunner()
         for verb in ["unmount", "mount"] { runner.respond([verb, "/dev/disk5s1"], with: Data()) }
         runner.respond(["eject", "disk9"], with: Data())
-        return AppModel(drives: listing,
-                        sessions: WriteSessionManager(runner: runner, opener: FakeOpener(image: image)),
-                        pasteboard: SystemPasteboard(board),
-                        previews: PreviewStager(cacheDirectory: home.appendingPathComponent(".previews")))
+        return runner
     }
 
     private func write(_ data: Data, _ path: String, _ store: FileStore) throws {

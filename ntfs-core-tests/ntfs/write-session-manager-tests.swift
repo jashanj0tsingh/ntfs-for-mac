@@ -113,6 +113,21 @@ final class WriteSessionManagerTests: XCTestCase {
         XCTAssertThrowsError(try volume.list("/"))
     }
 
+    func test_finishWritingReportsAFailedRemountAfterSaving() async throws {
+        let runner = FakeCommandRunner()
+        runner.respond(["unmount", "/dev/disk9s1"], with: Data())
+        runner.respond(["mount", "/dev/disk9s1"], with: Data(), status: 1)
+        let sut = WriteSessionManager(runner: runner, opener: FakeOpener(image: try NTFSImage.make(in: self)))
+        _ = try await sut.enableWriting(.stub(id: "disk9s1"))
+        do {
+            try await sut.finishWriting("disk9s1")
+            XCTFail("expected the remount failure")
+        } catch {
+            XCTAssertEqual(error as? CommandError, .failed(status: 1, message: ""))
+        }
+        XCTAssertFalse(sut.isWriting("disk9s1"), "closed and saved before mounting")
+    }
+
     func test_closeAllHandsEachDriveBackToMacOS() async throws {
         let runner = FakeCommandRunner()
         runner.respond(["unmount", "/dev/disk9s1"], with: Data())

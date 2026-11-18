@@ -21,6 +21,23 @@ public final class TransferJob: Identifiable {
     func markRunningForTesting() { isActive = true }
 }
 
+/// What's happening to a drive between states, so the UI can say so instead of showing "Not mounted".
+public enum DriveActivity: Equatable, Sendable {
+    case idle
+    /// Unmounted from macOS; waiting for the password prompt and the in-process mount.
+    case openingForWriting
+    /// Session closed; waiting for macOS to check and mount the drive again.
+    case handingBack
+}
+
+/// A drive's size and free space.
+public struct DriveUsage: Equatable, Sendable {
+    public var total: Int64
+    public var free: Int64
+    public var used: Int64 { max(0, total - free) }
+    public var fraction: Double { total > 0 ? Double(used) / Double(total) : 0 }
+}
+
 /// App-wide state: drives, write sessions, clipboard and transfers.
 @MainActor
 @Observable
@@ -29,7 +46,8 @@ public final class AppModel {
     public var selectedDriveID: String?
     public private(set) var isRefreshing = false
     public var errorMessage: String?
-    public private(set) var busyMessage: String?
+    private var activities: [String: DriveActivity] = [:]
+    @ObservationIgnored private var lastUsage: [String: DriveUsage] = [:]
     public private(set) var transfers: [TransferJob] = []
     private var writingDriveIDs: Set<String> = []
 
@@ -89,6 +107,19 @@ public final class AppModel {
 
     public func volumeInfo(for drive: Drive) -> NTFSVolumeInfo? { sessions.volume(for: drive.id)?.latestInfo() }
 
+    public func activity(for drive: Drive) -> DriveActivity { activities[drive.id] ?? .idle }
+
+    /// Live figures from the write session or macOS's mount; otherwise the last ones seen, so the header keeps its
+    /// capacity bar while the drive is briefly unmounted. Nil if never seen mounted.
+    public func usage(for drive: Drive) -> DriveUsage? {
+        if let info = volumeInfo(for: drive), info.totalBytes > 0 {
+            lastUsage[drive.id] = DriveUsage(total: info.totalBytes, free: info.freeBytes)
+        } else if drive.isMounted, drive.totalBytes > 0 {
+            lastUsage[drive.id] = DriveUsage(total: drive.totalBytes, free: drive.freeBytes)
+        }
+        return lastUsage[drive.id]
+    }
+
     /// The browser for a drive: the in-process volume during a write session, otherwise macOS's own mount.
     public func browser(for drive: Drive) -> BrowserModel? {
         guard let key = browserKey(drive) else { return nil }
@@ -114,8 +145,8 @@ public final class AppModel {
 
     public func enableWriting(_ drive: Drive) async {
         guard !isBusy(drive) else { return }      // unmounting would pull the drive out from under the copy
-        busyMessage = "Opening “\(drive.name)” for writing…"
-        defer { busyMessage = nil }
+        activities[drive.id] = .openingForWriting
+        defer { activities[drive.id] = nil }
         do {
             _ = try await sessions.enableWriting(drive)
             writingDriveIDs.insert(drive.id)
@@ -126,14 +157,29 @@ public final class AppModel {
 
     public func finishWriting(_ drive: Drive) async {
         guard !isBusy(drive) else { return }
-        busyMessage = "Saving changes to “\(drive.name)”…"
-        defer { busyMessage = nil }
+        activities[drive.id] = .handingBack
+        defer { activities[drive.id] = nil }
         do {
             try await sessions.finishWriting(drive.id, deviceNode: drive.deviceNode)
             writingDriveIDs.remove(drive.id)
             previews.purge()
+        } catch where !sessions.isWriting(drive.id) {
+            writingDriveIDs.remove(drive.id)             // saved and closed; only macOS's mount failed
+            previews.purge()
+            errorMessage = "Your changes to “\(drive.name)” are saved, but macOS couldn’t mount it again "
+                + "(\(error.localizedDescription)). Click Mount, or unplug and reconnect it."
         } catch {
             errorMessage = error.localizedDescription
+        }
+        await refresh()
+    }
+
+    /// Asks macOS to mount a drive it left unmounted (read-only for NTFS).
+    public func mount(_ drive: Drive) async {
+        do {
+            try await sessions.mount(drive)
+        } catch {
+            errorMessage = "macOS couldn’t mount “\(drive.name)”: \(error.localizedDescription)"
         }
         await refresh()
     }

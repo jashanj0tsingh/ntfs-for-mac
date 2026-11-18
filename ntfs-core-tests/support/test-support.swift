@@ -134,3 +134,40 @@ final class GatedStore: FileStore, @unchecked Sendable {
     func openForReading(_ path: String) throws -> ByteReader { try local.openForReading(path) }
     func createForWriting(_ path: String, size: Int64) throws -> ByteWriter { try local.createForWriting(path, size: size) }
 }
+
+/// Holds a test at a point until it opens the gate, without blocking the main actor.
+final class Gate: @unchecked Sendable {
+    private let hit = DispatchSemaphore(value: 0), gate = DispatchSemaphore(value: 0)
+    func pass() async {
+        hit.signal()
+        await withCheckedContinuation { done in DispatchQueue.global().async { [gate] in gate.wait(); done.resume() } }
+    }
+    func waitUntilHit() async {
+        await withCheckedContinuation { done in DispatchQueue.global().async { [hit] in hit.wait(); done.resume() } }
+    }
+    func open() { gate.signal() }
+}
+
+/// Command runner whose given command waits at a gate (e.g. a slow `diskutil mount`).
+final class GatedRunner: CommandRunning, @unchecked Sendable {
+    let inner = FakeCommandRunner()
+    let gate = Gate()
+    private let gated: [String]
+    init(gating arguments: [String]) { gated = arguments }
+    func run(_ executable: String, _ arguments: [String]) async throws -> CommandResult {
+        if arguments == gated { await gate.pass() }
+        return try await inner.run(executable, arguments)
+    }
+    func launch(_ executable: String, _ arguments: [String]) { inner.launch(executable, arguments) }
+}
+
+/// Volume opener that waits at a gate first (the user typing their password).
+final class GatedOpener: NTFSVolumeOpening, @unchecked Sendable {
+    let inner: FakeOpener
+    let gate = Gate()
+    init(image: NTFSImage?) { inner = FakeOpener(image: image) }
+    func open(device: String, writable: Bool) async throws -> NTFSVolume {
+        await gate.pass()
+        return try await inner.open(device: device, writable: writable)
+    }
+}
