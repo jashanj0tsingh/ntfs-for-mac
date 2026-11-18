@@ -17,13 +17,42 @@ public final class TransferEngine: Sendable {
         self.chunkSize = chunkSize; self.depth = depth
     }
 
-    /// Runs synchronously on the calling thread (call it from a background task).
+    /// Copies a plan whose steps are all known up front. Runs synchronously; call it from a background task.
     public func run(_ plan: TransferPlan, from source: FileStore, to destination: FileStore, progress: TransferProgress) throws {
+        try guarded(destination, progress) {
+            progress.begin(totalBytes: plan.totalBytes, totalFiles: plan.fileCount)
+            try execute(source, destination, progress) { emit, isCancelled in
+                for step in plan.steps {
+                    if isCancelled() { throw TransferError.cancelled }
+                    try emit(step)
+                }
+            }
+        }
+    }
+
+    /// Scans and copies at the same time: the reader thread walks the source and starts reading the first file as
+    /// soon as it's found, so data reaches the destination within moments however large the tree is. Totals grow
+    /// as the scan goes (`TransferProgress.Snapshot.isScanning`). Runs synchronously; call it from a background task.
+    public func run(sources: [String], from source: FileStore, into directory: String, on destination: FileStore,
+                    policy: ConflictPolicy, progress: TransferProgress) throws {
+        try guarded(destination, progress) {
+            progress.beginScanning()
+            try execute(source, destination, progress) { emit, isCancelled in
+                try TransferPlanner.walk(sources: sources, from: source, into: directory, on: destination, policy: policy,
+                                         isCancelled: isCancelled) { step in
+                    if !step.isDirectory { progress.discovered(bytes: step.size) }
+                    try emit(step)
+                }
+                progress.finishScanning()
+            }
+        }
+    }
+
+    private func guarded(_ destination: FileStore, _ progress: TransferProgress, _ body: () throws -> Void) throws {
         guard destination.isWritable else { progress.end(.failed(TransferError.destinationReadOnly.localizedDescription)); throw TransferError.destinationReadOnly }
         if progress.isCancelled { progress.end(.cancelled); throw TransferError.cancelled }
-        progress.begin(totalBytes: plan.totalBytes, totalFiles: plan.fileCount)
         do {
-            try execute(plan, source, destination, progress)
+            try body()
             progress.end(.finished)
         } catch {
             progress.end(error as? TransferError == .cancelled ? .cancelled : .failed(error.localizedDescription))
@@ -31,32 +60,46 @@ public final class TransferEngine: Sendable {
         }
     }
 
-    private func execute(_ plan: TransferPlan, _ source: FileStore, _ destination: FileStore, _ progress: TransferProgress) throws {
+    /// Feeds the reader thread its steps: `produce` calls `emit` for each step, in order, folders before contents.
+    private typealias Producer = @Sendable (_ emit: (TransferStep) throws -> Void, _ isCancelled: () -> Bool) throws -> Void
+
+    private func execute(_ source: FileStore, _ destination: FileStore, _ progress: TransferProgress, produce: @escaping Producer) throws {
         let ring = BufferRing(count: depth, size: chunkSize)
         let channel = Channel(capacity: depth)
-        let steps = plan.steps
 
-        // Producer: read every file, in order, into free buffers.
+        // Producer: walk the steps; send folders as-is and read every file, in order, into free buffers.
         let producer = Thread { [chunkSize] in
             defer { channel.close() }
-            for (index, step) in steps.enumerated() where !step.isDirectory {
-                if progress.isCancelled || channel.isAborted { return }
-                do {
+            let stopped = { progress.isCancelled || channel.isAborted }
+            var file = 0
+            do {
+                try produce({ step in
+                    if stopped() { throw ProducerStopped() }
+                    if step.isDirectory {
+                        guard channel.send(.folder(step)) else { throw ProducerStopped() }
+                        return
+                    }
+                    file += 1
                     let reader = try source.openForReading(step.sourcePath)
                     defer { reader.close() }
                     var offset: Int64 = 0
                     repeat {
-                        guard let buffer = ring.take(), !channel.isAborted else { return }
-                        let n = try reader.read(into: buffer, count: chunkSize, at: offset)
+                        guard let buffer = ring.take(), !channel.isAborted else { throw ProducerStopped() }
+                        let n: Int
+                        do { n = try reader.read(into: buffer, count: chunkSize, at: offset) } catch { ring.give(buffer); throw error }
                         let last = n == 0 || offset + Int64(n) >= reader.size
-                        guard channel.send(Chunk(step: index, buffer: buffer, count: n, offset: offset, isLast: last)) else { ring.give(buffer); return }
+                        guard channel.send(.chunk(Chunk(file: file, step: step, buffer: buffer, count: n, offset: offset, isLast: last))) else {
+                            ring.give(buffer); throw ProducerStopped()
+                        }
                         offset += Int64(n)
                         if last { break }
                     } while true
-                } catch {
-                    channel.fail(error)
-                    return
-                }
+                }, stopped)
+            } catch is ProducerStopped {
+            } catch let error as TransferError where error == .cancelled && stopped() {
+                // The scan noticed the cancellation; the consumer reports it.
+            } catch {
+                channel.fail(error)
             }
         }
         producer.qualityOfService = .userInitiated
@@ -69,44 +112,49 @@ public final class TransferEngine: Sendable {
 
         // Consumer (this thread): create folders, write chunks.
         var writer: ByteWriter?
-        var writing = -1
-        var next = 0   // next step to materialise
-        func createFolders(upTo index: Int) throws {
-            while next < index {
-                if steps[next].isDirectory { try destination.createDirectory(steps[next].destinationPath) }
-                next += 1
-            }
-        }
+        var writing = 0
+        var createdFolders: [String] = []
         do {
-            while let chunk = try channel.receive() {
-                defer { ring.give(chunk.buffer) }
+            while let item = try channel.receive() {
+                let buffer = item.buffer
+                defer { if let buffer { ring.give(buffer) } }
                 if progress.isCancelled { throw TransferError.cancelled }
-                let step = steps[chunk.step]
-                if chunk.step != writing {
-                    try createFolders(upTo: chunk.step)
-                    next = chunk.step + 1
-                    progress.startFile(step.name)
-                    writer = try destination.createForWriting(step.destinationPath, size: step.size)
-                    writing = chunk.step
-                }
-                if chunk.count > 0 {
-                    try writer!.write(chunk.buffer, count: chunk.count, at: chunk.offset)
-                    progress.advance(bytes: Int64(chunk.count))
-                }
-                if chunk.isLast {
-                    try writer!.finish(modified: step.modified)
-                    writer = nil
-                    progress.finishFile()
+                switch item {
+                case .folder(let step):
+                    let existed = destination.exists(step.destinationPath)
+                    try destination.createDirectory(step.destinationPath)
+                    if !existed { createdFolders.append(step.destinationPath) }
+                case .chunk(let chunk):
+                    if chunk.file != writing {
+                        progress.startFile(chunk.step.name)
+                        writer = try destination.createForWriting(chunk.step.destinationPath, size: chunk.step.size)
+                        writing = chunk.file
+                    }
+                    if chunk.count > 0 {
+                        try writer!.write(chunk.buffer, count: chunk.count, at: chunk.offset)
+                        progress.advance(bytes: Int64(chunk.count))
+                    }
+                    if chunk.isLast {
+                        try writer!.finish(modified: chunk.step.modified)
+                        writer = nil
+                        progress.finishFile()
+                    }
                 }
             }
             if progress.isCancelled { throw TransferError.cancelled }
-            try createFolders(upTo: steps.count)   // trailing (or only) empty folders
         } catch {
             writer?.abort()
+            // Don't leave behind empty folders this copy created (e.g. cancelled while scanning). Folders holding
+            // copied files stay, and nothing that existed before the copy is touched.
+            for folder in createdFolders.reversed() where (try? destination.list(folder, showHidden: true).isEmpty) == true {
+                try? destination.remove(folder)
+            }
             throw error
         }
     }
 }
+
+private struct ProducerStopped: Error {}
 
 private extension TransferStep {
     var name: String { (destinationPath as NSString).lastPathComponent }
@@ -118,8 +166,16 @@ private extension Thread {
 
 // MARK: - Pipeline plumbing
 
+private enum Item: @unchecked Sendable {
+    case folder(TransferStep)
+    case chunk(Chunk)
+
+    var buffer: UnsafeMutableRawPointer? { if case .chunk(let chunk) = self { chunk.buffer } else { nil } }
+}
+
 private struct Chunk: @unchecked Sendable {
-    var step: Int
+    var file: Int               // increments per file, so the writer knows when a new one starts
+    var step: TransferStep
     var buffer: UnsafeMutableRawPointer
     var count: Int
     var offset: Int64
@@ -157,7 +213,7 @@ private final class BufferRing: @unchecked Sendable {
 
 /// Bounded single-producer / single-consumer queue that also carries the producer's error.
 private final class Channel: @unchecked Sendable {
-    private var queue: [Chunk] = []
+    private var queue: [Item] = []
     private let capacity: Int
     private let condition = NSCondition()
     private var finished = false
@@ -169,7 +225,7 @@ private final class Channel: @unchecked Sendable {
 
     var isAborted: Bool { condition.lock(); defer { condition.unlock() }; return aborted }
 
-    func send(_ chunk: Chunk) -> Bool {
+    func send(_ chunk: Item) -> Bool {
         condition.lock(); defer { condition.unlock() }
         while queue.count >= capacity && !aborted { condition.wait() }
         guard !aborted else { return false }
@@ -179,7 +235,7 @@ private final class Channel: @unchecked Sendable {
     }
 
     /// nil when the producer is done.
-    func receive() throws -> Chunk? {
+    func receive() throws -> Item? {
         condition.lock(); defer { condition.unlock() }
         while queue.isEmpty && !finished { condition.wait() }
         if !queue.isEmpty { let chunk = queue.removeFirst(); condition.broadcast(); return chunk }

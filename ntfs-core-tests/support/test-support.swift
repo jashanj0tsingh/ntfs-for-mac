@@ -107,6 +107,7 @@ final class GatedStore: FileStore, @unchecked Sendable {
     func waitUntilGateIsHit() async {
         await withCheckedContinuation { done in DispatchQueue.global().async { [hit] in hit.wait(); done.resume() } }
     }
+    func waitUntilGateIsHitBlocking() { hit.wait() }
     func openGate() { gate.signal() }
 
     var id: String { local.id }
@@ -122,7 +123,13 @@ final class GatedStore: FileStore, @unchecked Sendable {
     }
     func item(at path: String) throws -> FileItem { try local.item(at: path) }
     func exists(_ path: String) -> Bool { local.exists(path) }
-    func createDirectory(_ path: String) throws { try local.createDirectory(path) }
+    private var _created: [String] = []
+    /// Folders created through this store, in order.
+    var created: [String] { lock.withLock { _created } }
+    func createDirectory(_ path: String) throws {
+        try local.createDirectory(path)
+        lock.withLock { _created.append(path) }
+    }
     func remove(_ path: String) throws { try local.remove(path) }
     func openForReading(_ path: String) throws -> ByteReader { try local.openForReading(path) }
     func createForWriting(_ path: String, size: Int64) throws -> ByteWriter { try local.createForWriting(path, size: size) }

@@ -14,6 +14,8 @@ public final class TransferProgress: Sendable {
         public var currentName = ""
         public var bytesPerSecond: Double = 0
         public var secondsRemaining: TimeInterval?
+        /// True while the source is still being scanned: totals are still growing and there's no time estimate.
+        public var isScanning = false
 
         public var fractionCompleted: Double { totalBytes > 0 ? Double(completedBytes) / Double(totalBytes) : 0 }
     }
@@ -46,6 +48,13 @@ public final class TransferProgress: Sendable {
         update { s, _ in s.state = .running; s.totalBytes = totalBytes; s.totalFiles = totalFiles }
     }
 
+    /// Starts a copy whose totals grow as the source is scanned (`discovered`) until `finishScanning`.
+    func beginScanning() { update { s, _ in s.state = .running; s.isScanning = true } }
+
+    func discovered(bytes: Int64) { update { s, _ in s.totalBytes += bytes; s.totalFiles += 1 } }
+
+    func finishScanning() { update { s, _ in s.isScanning = false } }
+
     func startFile(_ name: String) { update { s, _ in s.currentName = name } }
 
     func advance(bytes: Int64) {
@@ -54,7 +63,7 @@ public final class TransferProgress: Sendable {
             s.completedBytes += bytes
             meter.record(totalBytes: s.completedBytes, at: now)
             s.bytesPerSecond = meter.bytesPerSecond
-            s.secondsRemaining = meter.secondsRemaining(forBytes: s.totalBytes - s.completedBytes)
+            s.secondsRemaining = s.isScanning ? nil : meter.secondsRemaining(forBytes: s.totalBytes - s.completedBytes)
         }
     }
 

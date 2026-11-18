@@ -234,9 +234,8 @@ public final class AppModel {
         // (which may be busy, or blocked while AppKit waits to terminate).
         let work = Task.detached(priority: .userInitiated) { () -> Error? in
             do {
-                let plan = try TransferPlanner.plan(sources: sources, from: source, into: directory, on: destination,
-                                                    policy: .keepBoth, isCancelled: { progress.isCancelled })
-                try TransferEngine().run(plan, from: source, to: destination, progress: progress)
+                try TransferEngine().run(sources: sources, from: source, into: directory, on: destination,
+                                         policy: .keepBoth, progress: progress)
                 return nil
             } catch {
                 if progress.snapshot.state == .pending {

@@ -144,6 +144,104 @@ final class TransferEngineTests: XCTestCase {
         XCTAssertEqual(TransferProgress().snapshot.fractionCompleted, 0)
     }
 
+    func test_streamingWritesFilesBeforeTheScanFinishes() throws {
+        let root = try makeTemporaryDirectory().appendingPathComponent("Root")
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Slow/deep"), withIntermediateDirectories: true)
+        try randomData(300_000).write(to: root.appendingPathComponent("first.bin"))
+        try randomData(1_000).write(to: root.appendingPathComponent("Slow/deep/last.bin"))
+        let source = GatedStore(gating: root.appendingPathComponent("Slow").path)    // scanning "Slow" hangs
+        let out = try makeTemporaryDirectory()
+        let progress = TransferProgress()
+        let done = expectation(description: "copy finished")
+        nonisolated(unsafe) var failure: Error?
+        DispatchQueue.global().async {
+            do { try TransferEngine(chunkSize: 65_536, depth: 3).run(sources: [root.path], from: source, into: out.path,
+                                                                     on: LocalFileStore(), policy: .keepBoth, progress: progress) }
+            catch { failure = error }
+            done.fulfill()
+        }
+
+        source.waitUntilGateIsHitBlocking()
+        let deadline = Date().addingTimeInterval(5)
+        while progress.snapshot.completedFiles < 1 && Date() < deadline { usleep(5_000) }
+        let midway = progress.snapshot
+        XCTAssertTrue(midway.isScanning, "scan still blocked")
+        XCTAssertEqual(midway.completedFiles, 1, "first.bin written while the scan was still running")
+        XCTAssertNil(midway.secondsRemaining, "no time estimate until the total is known")
+        try assertSameContent(local, root.path + "/first.bin", local, out.path + "/Root/first.bin")
+
+        source.openGate()
+        wait(for: [done], timeout: 10)
+        XCTAssertNil(failure)
+        XCTAssertEqual(progress.snapshot.totalFiles, 2)
+        XCTAssertEqual(progress.snapshot.totalBytes, 301_000)
+        XCTAssertFalse(progress.snapshot.isScanning)
+        try assertSameContent(local, root.path + "/Slow/deep/last.bin", local, out.path + "/Root/Slow/deep/last.bin")
+    }
+
+    func test_cancelledCopyRemovesOnlyEmptyFoldersItCreated() throws {
+        let root = try makeTemporaryDirectory().appendingPathComponent("Root")
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Slow/deep"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("New"), withIntermediateDirectories: true)
+        try randomData(1_000).write(to: root.appendingPathComponent("first.bin"))
+        let source = GatedStore(gating: root.appendingPathComponent("Slow").path)
+        let out = try makeTemporaryDirectory()
+        try FileManager.default.createDirectory(at: out.appendingPathComponent("Root/Slow"), withIntermediateDirectories: true)
+        let destination = GatedStore(gating: "")                 // records the folders the copy creates
+        let progress = TransferProgress()
+        let done = expectation(description: "copy ended")
+        DispatchQueue.global().async {
+            _ = try? TransferEngine(chunkSize: 65_536, depth: 3).run(sources: [root.path], from: source, into: out.path,
+                                                                     on: destination, policy: .replace, progress: progress)
+            done.fulfill()
+        }
+        source.waitUntilGateIsHitBlocking()
+        // Cancel only once the writer has really handled "New" (created, empty) and "Slow" (already there).
+        let deadline = Date().addingTimeInterval(5)
+        while destination.created.count < 3 && Date() < deadline { usleep(5_000) }
+        XCTAssertEqual(destination.created.map { ($0 as NSString).lastPathComponent }, ["Root", "New", "Slow"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: out.path + "/Root/New"))
+        progress.cancel()
+        source.openGate()
+        wait(for: [done], timeout: 10)
+
+        XCTAssertEqual(progress.snapshot.state, .cancelled)
+        let fm = FileManager.default
+        XCTAssertTrue(fm.fileExists(atPath: out.path + "/Root/first.bin"), "copied files stay")
+        XCTAssertTrue(fm.fileExists(atPath: out.path + "/Root/Slow"), "a folder that already existed is never removed")
+        XCTAssertFalse(fm.fileExists(atPath: out.path + "/Root/New"), "an empty folder this copy created is removed")
+    }
+
+    func test_streamingRejectsCopyIntoItselfBeforeWritingAnything() throws {
+        let tree = try makeTree()
+        let progress = TransferProgress()
+        XCTAssertThrowsError(try TransferEngine().run(sources: [tree.path + "/big.bin", tree.path + "/Docs"], from: local,
+                                                      into: tree.path + "/Docs/sub", on: LocalFileStore(), policy: .keepBoth,
+                                                      progress: progress)) {
+            XCTAssertEqual($0 as? TransferError, .destinationInsideSource)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tree.path + "/Docs/sub/big.bin"), "checked every source first")
+    }
+
+    func test_scanningProgressGrowsAndEstimatesOnlyOnceTheTotalIsKnown() {
+        let now = Recorder<TimeInterval>()
+        let progress = TransferProgress(clock: { now.values.last ?? 0 })
+        progress.beginScanning()
+        progress.discovered(bytes: 100)
+        progress.discovered(bytes: 300)
+        now.append(1); progress.advance(bytes: 100)
+        now.append(2); progress.advance(bytes: 100)
+        XCTAssertEqual(progress.snapshot.state, .running)
+        XCTAssertTrue(progress.snapshot.isScanning)
+        XCTAssertEqual(progress.snapshot.totalFiles, 2)
+        XCTAssertEqual(progress.snapshot.totalBytes, 400)
+        XCTAssertNil(progress.snapshot.secondsRemaining)
+        progress.finishScanning()
+        now.append(3); progress.advance(bytes: 100)
+        XCTAssertFalse(progress.snapshot.isScanning)
+        XCTAssertNotNil(progress.snapshot.secondsRemaining)
+    }
+
     func test_largeCopyPerformance() throws {
         // 64 MiB Mac → NTFS image through the full pipeline; guards against throughput regressions.
         let tree = try makeTemporaryDirectory()
@@ -173,9 +271,11 @@ final class TransferEngineTests: XCTestCase {
 
     @discardableResult
     private func copy(_ sources: [String], from: FileStore, to: FileStore, into: String, chunk: Int = 1 << 20) throws -> TransferProgress.Snapshot {
-        let plan = try TransferPlanner.plan(sources: sources, from: from, into: into, on: to, policy: .keepBoth)
         let progress = TransferProgress()
-        try TransferEngine(chunkSize: chunk, depth: 3).run(plan, from: from, to: to, progress: progress)
+        try TransferEngine(chunkSize: chunk, depth: 3).run(sources: sources, from: from, into: into, on: to,
+                                                           policy: .keepBoth, progress: progress)
+        XCTAssertFalse(progress.snapshot.isScanning)
+        XCTAssertEqual(progress.snapshot.state, .finished)
         return progress.snapshot
     }
 

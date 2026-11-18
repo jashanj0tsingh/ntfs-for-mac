@@ -36,49 +36,62 @@ public struct TransferPlan: Equatable, Sendable {
 public enum TransferPlanner {
     private static let junk: Set<String> = [".DS_Store", ".Spotlight-V100", ".fseventsd", ".Trashes", ".TemporaryItems"]
 
-    /// `isCancelled` is checked before each folder is listed, so a long scan stops promptly.
+    /// Builds the whole plan up front. Copies use `walk` instead, so writing starts while scanning continues.
     public static func plan(sources: [String], from source: FileStore, into directory: String, on destination: FileStore,
                             policy: ConflictPolicy, isCancelled: () -> Bool = { false }) throws -> TransferPlan {
-        var plan = TransferPlan()
-        var taken = Set(try destination.list(directory, showHidden: true).map(\.name))
+        var steps: [TransferStep] = [], skipped: [String] = []
+        try walk(sources: sources, from: source, into: directory, on: destination, policy: policy, isCancelled: isCancelled,
+                 skipped: { skipped.append($0) }, emit: { steps.append($0) })
+        return TransferPlan(steps: steps, skipped: skipped)
+    }
 
+    /// Emits every step as it is found: folders before their contents. Every source is checked (exists, not
+    /// copied into itself, name clash resolved) before the first step is emitted. `isCancelled` is checked
+    /// before each folder is listed, so a long scan stops promptly.
+    public static func walk(sources: [String], from source: FileStore, into directory: String, on destination: FileStore,
+                            policy: ConflictPolicy, isCancelled: () -> Bool = { false },
+                            skipped: (String) -> Void = { _ in }, emit: (TransferStep) throws -> Void) throws {
+        var taken = Set(try destination.list(directory, showHidden: true).map(\.name))
+        var roots: [(item: FileItem, target: String)] = []
         for path in sources {
             if source.id == destination.id, Breadcrumbs.isInside(URL(fileURLWithPath: directory), root: URL(fileURLWithPath: path)) {
                 throw TransferError.destinationInsideSource
             }
             let item = try source.item(at: path)
-            if isJunk(item) { plan.skipped.append(path); continue }
+            if isJunk(item) { skipped(path); continue }
 
             let conflict = taken.contains { $0.lowercased() == item.name.lowercased() }
             let name: String
             switch (conflict, policy) {
-            case (true, .skip): plan.skipped.append(path); continue
+            case (true, .skip): skipped(path); continue
             case (true, .keepBoth): name = UniqueName.make(item.name, taken: taken)
             default: name = item.name
             }
             taken.insert(name)
-            try walk(item, source: source, to: destination.join(directory, name), destination: destination,
-                     isCancelled: isCancelled, into: &plan)
+            roots.append((item, destination.join(directory, name)))
         }
-        return plan
+        for root in roots {
+            try walk(root.item, source: source, to: root.target, destination: destination,
+                     isCancelled: isCancelled, skipped: skipped, emit: emit)
+        }
     }
 
     private static func walk(_ item: FileItem, source: FileStore, to target: String, destination: FileStore,
-                             isCancelled: () -> Bool, into plan: inout TransferPlan) throws {
+                             isCancelled: () -> Bool, skipped: (String) -> Void, emit: (TransferStep) throws -> Void) throws {
         if item.isDirectory {
             if isCancelled() { throw TransferError.cancelled }
-            plan.steps.append(TransferStep(sourcePath: item.path, destinationPath: target, isDirectory: true, size: 0, modified: item.modified))
+            try emit(TransferStep(sourcePath: item.path, destinationPath: target, isDirectory: true, size: 0, modified: item.modified))
             let children = try source.list(item.path, showHidden: true)
             for child in children where !isJunk(child) && !child.isDirectory {
-                plan.steps.append(fileStep(child, to: destination.join(target, child.name)))
+                try emit(fileStep(child, to: destination.join(target, child.name)))
             }
             for child in children where !isJunk(child) && child.isDirectory {
                 try walk(child, source: source, to: destination.join(target, child.name), destination: destination,
-                         isCancelled: isCancelled, into: &plan)
+                         isCancelled: isCancelled, skipped: skipped, emit: emit)
             }
-            plan.skipped += children.filter(isJunk).map(\.path)
+            children.filter(isJunk).forEach { skipped($0.path) }
         } else {
-            plan.steps.append(fileStep(item, to: target))
+            try emit(fileStep(item, to: target))
         }
     }
 
