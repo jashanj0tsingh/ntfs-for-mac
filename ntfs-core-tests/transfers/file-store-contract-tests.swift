@@ -123,6 +123,19 @@ final class NTFSFileStoreContractTests: FileStoreContractTests {
         XCTAssertFalse(NTFSFileStore(volume: try image.mount(readOnly: true), id: "x").isWritable)
     }
 
+    func test_writabilityDoesNotWaitForTheVolumeLock() throws {
+        // The UI reads isWritable constantly; it must not queue behind an 8 MiB chunk write holding the lock.
+        let volume = try NTFSImage.make(in: self).mount()
+        let store = NTFSFileStore(volume: volume, id: "x")
+        let answered = expectation(description: "isWritable answered")
+        nonisolated(unsafe) var writable = false
+        volume.lock.lock()                                   // a copy is mid-write
+        DispatchQueue.global().async { writable = store.isWritable; answered.fulfill() }
+        wait(for: [answered], timeout: 1)
+        volume.lock.unlock()
+        XCTAssertTrue(writable)
+    }
+
     func test_rootPathWorks() throws {
         let store = NTFSFileStore(volume: try NTFSImage.make(in: self).mount(), id: "x")
         XCTAssertEqual(try store.list("/", showHidden: false), [])

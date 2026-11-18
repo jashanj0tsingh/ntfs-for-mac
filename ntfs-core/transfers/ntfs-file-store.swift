@@ -5,9 +5,14 @@ public final class NTFSFileStore: FileStore {
     public let id: String
     public let volume: NTFSVolume
 
-    public init(volume: NTFSVolume, id: String) { self.volume = volume; self.id = id }
+    /// Read once: a mount's read-only state never changes, and the UI reads this constantly, so it must
+    /// not wait for the volume lock behind a copy's chunk writes.
+    public let isWritable: Bool
 
-    public var isWritable: Bool { (try? volume.info().isReadOnly == false) ?? false }
+    public init(volume: NTFSVolume, id: String) {
+        self.volume = volume; self.id = id
+        isWritable = (try? volume.info().isReadOnly == false) ?? false
+    }
 
     public func list(_ path: String, showHidden: Bool) throws -> [FileItem] {
         let items = try volume.list(path)
