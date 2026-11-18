@@ -1,0 +1,97 @@
+import XCTest
+@testable import NTFSCore
+
+/// Loads a fixture bundled into the test target.
+enum Fixture {
+    static func data(_ name: String, file: StaticString = #filePath, line: UInt = #line) throws -> Data {
+        let bundle = Bundle(for: BundleToken.self)
+        let url = try XCTUnwrap(
+            bundle.url(forResource: name, withExtension: nil, subdirectory: "fixtures"),
+            "missing fixture \(name)", file: file, line: line)
+        return try Data(contentsOf: url)
+    }
+}
+
+private final class BundleToken {}
+
+extension XCTestCase {
+    /// Fails the test if `instance` is still alive once the test finishes (retain-cycle guard).
+    func trackForMemoryLeaks(_ instance: AnyObject, file: StaticString = #filePath, line: UInt = #line) {
+        let box = WeakBox(instance)
+        addTeardownBlock {
+            XCTAssertNil(box.value, "Instance should have been deallocated — possible retain cycle.", file: file, line: line)
+        }
+    }
+
+    /// A fresh, self-cleaning temporary directory.
+    func makeTemporaryDirectory(file: StaticString = #filePath, line: UInt = #line) throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ntfs-core-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url.resolvingSymlinksInPath()
+    }
+}
+
+private final class WeakBox: @unchecked Sendable {
+    weak var value: AnyObject?
+    init(_ value: AnyObject) { self.value = value }
+}
+
+/// A scratch NTFS volume: the 64 MiB `ntfs-64m.img.lzfse` fixture (made with mkntfs, see
+/// scripts/make-ntfs-fixture.sh) expanded into a temp file and mounted through the real bridge.
+struct NTFSImage {
+    let url: URL
+
+    static func make(in test: XCTestCase) throws -> NTFSImage {
+        let compressed = try Fixture.data("ntfs-64m.img.lzfse") as NSData
+        let url = try test.makeTemporaryDirectory().appendingPathComponent("volume.img")
+        try compressed.decompressed(using: .lzfse).write(to: url)
+        return NTFSImage(url: url)
+    }
+
+    func mount(readOnly: Bool = false) throws -> NTFSVolume {
+        let fd = Darwin.open(url.path, readOnly ? O_RDONLY : O_RDWR)
+        guard fd >= 0 else { throw NTFSError(code: errno, operation: "open image") }
+        return try NTFSVolume.mount(fileDescriptor: fd, name: url.path, readOnly: readOnly)
+    }
+}
+
+extension NTFSVolume {
+    /// Test convenience: write `data` as a whole file in `chunk`-sized pieces.
+    func write(_ data: Data, to path: String, chunk: Int = 1 << 20, modified: Date? = nil) throws {
+        let file = try createFile(path, size: Int64(data.count))
+        try data.withUnsafeBytes { raw in
+            var offset = 0
+            while offset < data.count {
+                let n = min(chunk, data.count - offset)
+                try file.write(raw.baseAddress! + offset, count: n, at: Int64(offset))
+                offset += n
+            }
+        }
+        try file.close(modified: modified)
+    }
+
+    func read(_ path: String) throws -> Data {
+        let file = try openFile(path)
+        defer { file.close() }
+        var data = Data(count: Int(file.size))
+        let got = try data.withUnsafeMutableBytes { try file.read(into: $0.baseAddress!, count: Int(file.size), at: 0) }
+        XCTAssertEqual(got, Int(file.size))
+        return data
+    }
+}
+
+func randomData(_ count: Int) -> Data {
+    var data = Data(count: count)
+    data.withUnsafeMutableBytes { arc4random_buf($0.baseAddress!, count) }
+    return data
+}
+
+/// Thread-safe list for collecting values from callbacks on other threads.
+final class Recorder<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [T] = []
+    func append(_ value: T) { lock.withLock { storage.append(value) } }
+    var values: [T] { lock.withLock { storage } }
+}
