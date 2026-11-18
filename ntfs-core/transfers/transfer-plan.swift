@@ -42,7 +42,7 @@ public enum TransferPlanner {
         var taken = Set(try destination.list(directory, showHidden: true).map(\.name))
 
         for path in sources {
-            if source === destination, Breadcrumbs.isInside(URL(fileURLWithPath: directory), root: URL(fileURLWithPath: path)) {
+            if source.id == destination.id, Breadcrumbs.isInside(URL(fileURLWithPath: directory), root: URL(fileURLWithPath: path)) {
                 throw TransferError.destinationInsideSource
             }
             let item = try source.item(at: path)

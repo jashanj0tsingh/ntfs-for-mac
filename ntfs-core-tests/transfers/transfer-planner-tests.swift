@@ -73,6 +73,15 @@ final class TransferPlannerTests: XCTestCase {
         }
     }
 
+    func test_refusesToCopyAFolderIntoItselfAcrossSeparateStoreObjects() {
+        // A Finder drop or paste brings its own LocalFileStore, but it's the same file system.
+        XCTAssertThrowsError(try TransferPlanner.plan(
+            sources: [source.appendingPathComponent("Photos").path], from: LocalFileStore(),
+            into: source.appendingPathComponent("Photos/Nested").path, on: LocalFileStore(), policy: .keepBoth)) {
+            XCTAssertEqual($0 as? TransferError, .destinationInsideSource)
+        }
+    }
+
     func test_missingSourceThrows() {
         XCTAssertThrowsError(try plan(["ghost"]))
     }
