@@ -135,6 +135,20 @@ final class TransferEngineTests: XCTestCase {
         trackForMemoryLeaks(progress)
     }
 
+    func test_currentItemShowsWhereTheFileIsWithinTheCopy() throws {
+        let tree = try makeTree()
+        let progress = TransferProgress()
+        let names = Recorder<String>()
+        progress.onChange = { names.append($0.currentName) }
+        try TransferEngine(chunkSize: 65_536, depth: 3).run(sources: [tree.path + "/Docs", tree.path + "/big.bin"], from: local,
+                                                            into: try makeTemporaryDirectory().path, on: local,
+                                                            policy: .keepBoth, progress: progress)
+        let seen = Set(names.values)
+        XCTAssertTrue(seen.contains("Docs/sub/note.txt"), "\(seen)")
+        XCTAssertTrue(seen.contains("Docs/report.pdf"))
+        XCTAssertTrue(seen.contains("big.bin"), "a top-level file is just its name")
+    }
+
     func test_progressSnapshotMath() {
         let progress = TransferProgress()
         progress.begin(totalBytes: 200, totalFiles: 2)

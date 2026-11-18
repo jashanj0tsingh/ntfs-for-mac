@@ -132,7 +132,7 @@ public final class TransferEngine: Sendable {
                     if !existed { createdFolders.append(step.destinationPath) }
                 case .chunk(let chunk):
                     if chunk.file != writing {
-                        progress.startFile(chunk.step.name)
+                        progress.startFile(chunk.step.relativePath.isEmpty ? chunk.step.name : chunk.step.relativePath)
                         writer = try destination.createForWriting(chunk.step.destinationPath, size: chunk.step.size)
                         writing = chunk.file
                     }

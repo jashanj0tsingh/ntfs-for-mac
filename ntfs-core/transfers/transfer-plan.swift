@@ -22,6 +22,8 @@ public struct TransferStep: Equatable, Sendable {
     public var isDirectory: Bool
     public var size: Int64
     public var modified: Date?
+    /// Where the item sits within the copy, e.g. "Movies/2015/clip.mkv" (for display).
+    public var relativePath = ""
 }
 
 public struct TransferPlan: Equatable, Sendable {
@@ -54,7 +56,7 @@ public enum TransferPlanner {
                             policy: ConflictPolicy, isCancelled: () -> Bool = { false }, skip: (String) -> Bool = { _ in false },
                             skipped: (String) -> Void = { _ in }, emit: (TransferStep) throws -> Void) throws {
         var taken = Set(try destination.list(directory, showHidden: true).map(\.name))
-        var roots: [(item: FileItem, target: String)] = []
+        var roots: [(item: FileItem, target: String, relative: String)] = []
         for path in sources {
             if source.id == destination.id, Breadcrumbs.isInside(URL(fileURLWithPath: directory), root: URL(fileURLWithPath: path)) {
                 throw TransferError.destinationInsideSource
@@ -70,36 +72,39 @@ public enum TransferPlanner {
             default: name = item.name
             }
             taken.insert(name)
-            roots.append((item, destination.join(directory, name)))
+            roots.append((item, destination.join(directory, name), name))
         }
         for root in roots where !skip(root.item.path) {
-            try walk(root.item, source: source, to: root.target, destination: destination,
+            try walk(root.item, source: source, to: root.target, relative: root.relative, destination: destination,
                      isCancelled: isCancelled, skip: skip, skipped: skipped, emit: emit)
         }
     }
 
-    private static func walk(_ item: FileItem, source: FileStore, to target: String, destination: FileStore,
+    private static func walk(_ item: FileItem, source: FileStore, to target: String, relative: String, destination: FileStore,
                              isCancelled: () -> Bool, skip: (String) -> Bool, skipped: (String) -> Void,
                              emit: (TransferStep) throws -> Void) throws {
         if item.isDirectory {
             if isCancelled() { throw TransferError.cancelled }
-            try emit(TransferStep(sourcePath: item.path, destinationPath: target, isDirectory: true, size: 0, modified: item.modified))
+            try emit(TransferStep(sourcePath: item.path, destinationPath: target, isDirectory: true, size: 0,
+                                  modified: item.modified, relativePath: relative))
             let children = try source.list(item.path, showHidden: true)
             for child in children where !isJunk(child) && !child.isDirectory && !skip(child.path) {
-                try emit(fileStep(child, to: destination.join(target, child.name)))
+                try emit(fileStep(child, to: destination.join(target, child.name), relative: relative + "/" + child.name))
             }
             for child in children where !isJunk(child) && child.isDirectory && !skip(child.path) {
-                try walk(child, source: source, to: destination.join(target, child.name), destination: destination,
+                try walk(child, source: source, to: destination.join(target, child.name), relative: relative + "/" + child.name,
+                         destination: destination,
                          isCancelled: isCancelled, skip: skip, skipped: skipped, emit: emit)
             }
             children.filter(isJunk).forEach { skipped($0.path) }
         } else {
-            try emit(fileStep(item, to: target))
+            try emit(fileStep(item, to: target, relative: relative))
         }
     }
 
-    private static func fileStep(_ item: FileItem, to target: String) -> TransferStep {
-        TransferStep(sourcePath: item.path, destinationPath: target, isDirectory: false, size: item.size ?? 0, modified: item.modified)
+    private static func fileStep(_ item: FileItem, to target: String, relative: String) -> TransferStep {
+        TransferStep(sourcePath: item.path, destinationPath: target, isDirectory: false, size: item.size ?? 0,
+                     modified: item.modified, relativePath: relative)
     }
 
     private static func isJunk(_ item: FileItem) -> Bool {

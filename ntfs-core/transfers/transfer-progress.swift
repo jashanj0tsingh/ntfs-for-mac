@@ -11,6 +11,7 @@ public final class TransferProgress: Sendable {
         public var completedBytes: Int64 = 0
         public var totalFiles = 0
         public var completedFiles = 0
+        /// The file being copied, as its path within the copy (e.g. "Movies/2015/clip.mkv").
         public var currentName = ""
         public var bytesPerSecond: Double = 0
         public var secondsRemaining: TimeInterval?
