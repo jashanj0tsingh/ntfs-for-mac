@@ -95,6 +95,9 @@ public final class NTFSVolume: @unchecked Sendable {
 
     // MARK: Volume
 
+    /// libntfs-3g's per-operation debug/trace logging (on only if it was built with DEBUG).
+    static var isLibraryTraceLoggingEnabled: Bool { nb_trace_logging_enabled() != 0 }
+
     public func info() throws -> NTFSVolumeInfo {
         let info = try withHandle("read drive info", Self.readInfo)
         lastInfo.withLock { $0 = info }

@@ -62,6 +62,8 @@ int nb_mount(int fd, const char *name, int read_only, nb_volume **out);
 int nb_unmount(nb_volume *vol);
 int nb_get_info(nb_volume *vol, nb_info *out);
 void nb_get_io_stats(nb_volume *vol, nb_io_stats *out);
+/// Non-zero if libntfs-3g's debug/trace logging is enabled (it logs every disk operation).
+int nb_trace_logging_enabled(void);
 int nb_sync(nb_volume *vol);
 
 int nb_stat(nb_volume *vol, const char *path, nb_list_cb cb, void *ctx);

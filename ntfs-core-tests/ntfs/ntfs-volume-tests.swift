@@ -185,6 +185,11 @@ final class NTFSVolumeTests: XCTestCase {
         XCTAssertNil(volume.latestInfo())
     }
 
+    func test_libntfs3gTraceLoggingIsOff() {
+        // libntfs-3g built with DEBUG prints a line for every disk operation; it dominated real-drive copies.
+        XCTAssertFalse(NTFSVolume.isLibraryTraceLoggingEnabled)
+    }
+
     func test_volumeAndHandlesDoNotLeak() throws {
         let volume = try NTFSImage.make(in: self).mount()
         try volume.write(Data("x".utf8), to: "/f")

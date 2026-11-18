@@ -38,7 +38,9 @@ targets:
     settings:
       base:
         PRODUCT_NAME: ntfs3g
-        GCC_PREPROCESSOR_DEFINITIONS: ["$(inherited)", "HAVE_CONFIG_H=1"]
+        # Not "$(inherited)": Xcode's Debug config adds DEBUG=1, which turns on libntfs-3g's per-operation
+        # trace logging and extra checks, and it slowed real-drive copies badly.
+        GCC_PREPROCESSOR_DEFINITIONS: ["HAVE_CONFIG_H=1"]
         HEADER_SEARCH_PATHS:
           - "$(SRCROOT)/vendor/ntfs-3g"
           - "$(SRCROOT)/vendor/ntfs-3g/include/ntfs-3g"

@@ -279,6 +279,12 @@ static void nb_init(void)
     ntfs_set_char_encoding("utf8");
 }
 
+int nb_trace_logging_enabled(void)
+{
+    pthread_once(&nb_init_once, nb_init);
+    return (ntfs_log_get_levels() & (NTFS_LOG_LEVEL_DEBUG | NTFS_LOG_LEVEL_TRACE)) != 0;
+}
+
 int nb_mount(int fd, const char *name, int read_only, nb_volume **out)
 {
     pthread_once(&nb_init_once, nb_init);
