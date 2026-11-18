@@ -117,9 +117,10 @@ final class GatedStore: FileStore, @unchecked Sendable {
     var listed: [String] { lock.withLock { _listed } }
 
     func list(_ path: String, showHidden: Bool) throws -> [FileItem] {
+        // Only the copy's own walk is recorded and waits; the count running ahead of it passes straight through.
+        guard Thread.current.name != TransferEngine.countingThreadName else { return try local.list(path, showHidden: showHidden) }
         lock.withLock { _listed.append(path) }
-        // Only the copy's own walk waits; the count running ahead of it passes straight through.
-        if path == gated && Thread.current.name != TransferEngine.countingThreadName { hit.signal(); gate.wait() }
+        if path == gated { hit.signal(); gate.wait() }
         return try local.list(path, showHidden: showHidden)
     }
     func item(at path: String) throws -> FileItem { try local.item(at: path) }
