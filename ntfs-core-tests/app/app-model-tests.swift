@@ -339,6 +339,30 @@ final class FakeDriveListing: DriveListing, @unchecked Sendable {
 
 @MainActor
 final class AppModelInspectorTests: XCTestCase {
+    func test_folderSummaryStopsWalkingWhenTheInspectorMovesOn() async throws {
+        let home = try makeTemporaryDirectory()
+        for sub in ["D/a", "D/b", "D/c"] {
+            try FileManager.default.createDirectory(at: home.appendingPathComponent(sub), withIntermediateDirectories: true)
+        }
+        let folderPath = home.appendingPathComponent("D").path
+        let store = GatedStore(gating: folderPath)
+        let sut = AppModel(drives: FakeDriveListing(home: home, externals: []),
+                           sessions: WriteSessionManager(runner: FakeCommandRunner(), opener: FakeOpener(image: nil)),
+                           pasteboard: SystemPasteboard(NSPasteboard(name: .init("sizer-\(UUID())"))),
+                           previews: PreviewStager(cacheDirectory: home.appendingPathComponent(".p")))
+        let browser = BrowserModel(store: store, rootPath: home.path, rootName: "Home")
+        let folder = FileItem(path: folderPath, name: "D", isDirectory: true, isSymlink: false, isHidden: false, size: nil, modified: nil)
+
+        let measuring = Task { await sut.summary(of: folder, in: browser) }
+        await store.waitUntilGateIsHit()
+        measuring.cancel()                                   // selection changed
+        store.openGate()
+        let result = await measuring.value
+
+        XCTAssertNil(result)
+        XCTAssertEqual(store.listed, [folderPath], "walk stopped instead of listing D/a, D/b, D/c")
+    }
+
     func test_folderSummaryAndPreviewThroughTheModel() async throws {
         let home = try makeTemporaryDirectory()
         try FileManager.default.createDirectory(at: home.appendingPathComponent("D"), withIntermediateDirectories: false)

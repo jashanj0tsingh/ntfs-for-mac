@@ -267,9 +267,13 @@ public final class AppModel {
 
     // MARK: Inspector & preview
 
+    /// Totals a folder off the main actor. Cancelling the caller (the inspector moving on) stops the walk.
     public func summary(of item: FileItem, in browser: BrowserModel) async -> FolderSummary? {
         let store = browser.store
-        return try? await Task.detached(priority: .utility) { try FolderSizer.measure(item.path, in: store) }.value
+        let walk = Task.detached(priority: .utility) {
+            try FolderSizer.measure(item.path, in: store, isCancelled: { Task.isCancelled })
+        }
+        return try? await withTaskCancellationHandler { try await walk.value } onCancel: { walk.cancel() }
     }
 
     public func previewURL(for item: FileItem, in browser: BrowserModel) async -> URL? {

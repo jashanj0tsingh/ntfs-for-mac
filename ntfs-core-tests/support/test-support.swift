@@ -95,3 +95,35 @@ final class Recorder<T>: @unchecked Sendable {
     func append(_ value: T) { lock.withLock { storage.append(value) } }
     var values: [T] { lock.withLock { storage } }
 }
+
+/// Local store whose listing of one folder blocks until the test opens the gate.
+final class GatedStore: FileStore, @unchecked Sendable {
+    private let local = LocalFileStore()
+    private let gated: String
+    private let hit = DispatchSemaphore(value: 0)
+    private let gate = DispatchSemaphore(value: 0)
+    init(gating path: String) { gated = path }
+
+    func waitUntilGateIsHit() async {
+        await withCheckedContinuation { done in DispatchQueue.global().async { [hit] in hit.wait(); done.resume() } }
+    }
+    func openGate() { gate.signal() }
+
+    var id: String { local.id }
+    var isWritable: Bool { local.isWritable }
+    private let lock = NSLock()
+    private var _listed: [String] = []
+    var listed: [String] { lock.withLock { _listed } }
+
+    func list(_ path: String, showHidden: Bool) throws -> [FileItem] {
+        lock.withLock { _listed.append(path) }
+        if path == gated { hit.signal(); gate.wait() }
+        return try local.list(path, showHidden: showHidden)
+    }
+    func item(at path: String) throws -> FileItem { try local.item(at: path) }
+    func exists(_ path: String) -> Bool { local.exists(path) }
+    func createDirectory(_ path: String) throws { try local.createDirectory(path) }
+    func remove(_ path: String) throws { try local.remove(path) }
+    func openForReading(_ path: String) throws -> ByteReader { try local.openForReading(path) }
+    func createForWriting(_ path: String, size: Int64) throws -> ByteWriter { try local.createForWriting(path, size: size) }
+}
