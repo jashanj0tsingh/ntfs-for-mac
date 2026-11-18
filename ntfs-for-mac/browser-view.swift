@@ -13,12 +13,13 @@ struct BrowserView: View {
     @State private var showInspector = false
     @State private var confirmDelete = false
     @State private var isDropTarget = false
+    @AppStorage("folderViewStyle") private var style: FolderViewStyle = .list
 
     var body: some View {
         VStack(spacing: 0) {
             PathBar(browser: browser)
             Divider()
-            table
+            folder
             Divider()
             statusBar
         }
@@ -42,7 +43,64 @@ struct BrowserView: View {
         } message: { Text(browser.errorMessage ?? "") }
     }
 
-    // MARK: Table
+    // MARK: Folder views
+
+    /// The folder in the chosen view, with copy, paste, delete, Quick Look and drop working the same in each.
+    private var folder: some View {
+        Group {
+            switch style {
+            case .list: table
+            case .icons:
+                IconGrid(browser: browser, draggable: draggable, open: activate) { contextMenu(for: $0) }
+                    .focusable()
+                    .focusEffectDisabled()
+            case .columns:
+                ColumnBrowser(browser: browser, draggable: draggable, open: activate) { contextMenu(for: $0, inCurrentFolder: $1) }
+                    .focusable()
+                    .focusEffectDisabled()
+            }
+        }
+        .background(palette.background.color)
+        .onKeyPress(.space) {
+            guard let item = browser.selectedItems.first else { return .ignored }
+            Task { await preview(item) }
+            return .handled
+        }
+        .onCommand(#selector(NSText.copy(_:))) { model.copy(browser.selectedItems, from: browser) }
+        .onCommand(#selector(NSText.paste(_:))) { Task { await model.paste(into: browser) } }
+        .onDeleteCommand { if browser.isWritable && !browser.selection.isEmpty { confirmDelete = true } }
+        .overlay {
+            if browser.isLoading && browser.items.isEmpty {
+                ProgressView()
+            } else if browser.visibleItems.isEmpty && browser.errorMessage == nil && style != .columns {
+                ContentUnavailableView(browser.filter.isEmpty ? "Empty folder" : "No matches",
+                                       systemImage: browser.filter.isEmpty ? "folder" : "magnifyingglass",
+                                       description: Text(browser.filter.isEmpty && browser.isWritable ? "Drop files here or paste with ⌘V." : ""))
+            }
+        }
+        .overlay {
+            if isDropTarget {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(palette.accent.color, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                    .background(palette.accent.color.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+                    .padding(8)
+                    .allowsHitTesting(false)
+            }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            guard browser.isWritable else { return false }
+            Task { await model.importURLs(urls.filter(\.isFileURL), into: browser) }
+            return true
+        } isTargeted: { isDropTarget = $0 && browser.isWritable }
+    }
+
+    /// Only macOS-mounted files can be dragged to Finder; in-process NTFS paths mean nothing to other apps.
+    private var draggable: Bool { browser.store is LocalFileStore }
+
+    /// Double-click or Open: folders open in place, files in Quick Look.
+    private func activate(_ item: FileItem) {
+        Task { if !(await browser.open(item)) { await preview(item) } }
+    }
 
     private var table: some View {
         Table(of: FileItem.self, selection: $browser.selection, sortOrder: $sortOrder) {
@@ -71,8 +129,7 @@ struct BrowserView: View {
             .width(min: 80, ideal: 120)
         } rows: {
             // Drag-out lives on the row: a drag gesture inside a cell swallows that cell's double-click.
-            // Only macOS-mounted files can be dragged to Finder; in-process NTFS paths mean nothing to other apps.
-            let draggable = browser.store is LocalFileStore
+            let draggable = draggable
             ForEach(browser.visibleItems) { item in
                 TableRow(item).itemProvider { draggable ? NSItemProvider(contentsOf: item.url) : nil }
             }
@@ -80,53 +137,20 @@ struct BrowserView: View {
         .tableStyle(.inset)
         .alternatingRowBackgrounds(.disabled)
         .scrollContentBackground(.hidden)
-        .background(palette.background.color)
         .contextMenu(forSelectionType: String.self) { ids in
             contextMenu(for: browser.visibleItems.filter { ids.contains($0.id) })
         } primaryAction: { ids in
             guard ids.count == 1, let item = browser.visibleItems.first(where: { ids.contains($0.id) }) else { return }
-            Task { if !(await browser.open(item)) { await preview(item) } }
+            activate(item)
         }
-        .onKeyPress(.space) {
-            guard let item = browser.selectedItems.first else { return .ignored }
-            Task { await preview(item) }
-            return .handled
-        }
-        .onCommand(#selector(NSText.copy(_:))) { model.copy(browser.selectedItems, from: browser) }
-        .onCommand(#selector(NSText.paste(_:))) { Task { await model.paste(into: browser) } }
-        .onDeleteCommand { if browser.isWritable && !browser.selection.isEmpty { confirmDelete = true } }
-        .overlay {
-            if browser.isLoading && browser.items.isEmpty {
-                ProgressView()
-            } else if browser.visibleItems.isEmpty && browser.errorMessage == nil {
-                ContentUnavailableView(browser.filter.isEmpty ? "Empty folder" : "No matches",
-                                       systemImage: browser.filter.isEmpty ? "folder" : "magnifyingglass",
-                                       description: Text(browser.filter.isEmpty && browser.isWritable ? "Drop files here or paste with ⌘V." : ""))
-            }
-        }
-        .overlay {
-            if isDropTarget {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(palette.accent.color, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
-                    .background(palette.accent.color.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
-                    .padding(8)
-                    .allowsHitTesting(false)
-            }
-        }
-        .dropDestination(for: URL.self) { urls, _ in
-            guard browser.isWritable else { return false }
-            Task { await model.importURLs(urls.filter(\.isFileURL), into: browser) }
-            return true
-        } isTargeted: { isDropTarget = $0 && browser.isWritable }
     }
 
+    /// `inCurrentFolder` is false for items in another column, where only Open, Copy and Skip apply.
     @ViewBuilder
-    private func contextMenu(for items: [FileItem]) -> some View {
+    private func contextMenu(for items: [FileItem], inCurrentFolder: Bool = true) -> some View {
         if items.count == 1, let item = items.first {
-            Button(item.isDirectory ? "Open" : "Quick Look") {
-                Task { if !(await browser.open(item)) { await preview(item) } }
-            }
-            Button("Get Info") { showInspector = true }
+            Button(item.isDirectory ? "Open" : "Quick Look") { activate(item) }
+            if inCurrentFolder { Button("Get Info") { showInspector = true } }
             Divider()
         }
         if !items.isEmpty {
@@ -139,7 +163,7 @@ struct BrowserView: View {
                 for item in skippable { model.skip(item, in: browser) }
             }
         }
-        if browser.isWritable {
+        if browser.isWritable && inCurrentFolder {
             Button("Paste") { Task { await model.paste(into: browser) } }.disabled(!model.canPaste(into: browser))
             Button("New Folder") { Task { await browser.createFolder() } }
             if !items.isEmpty {
@@ -181,6 +205,13 @@ struct BrowserView: View {
                 .disabled(!browser.canGoBack)
             Button { Task { await browser.goForward() } } label: { Label("Forward", systemImage: "chevron.right") }
                 .disabled(!browser.canGoForward)
+        }
+        ToolbarItem {
+            Picker("View", selection: $style) {
+                ForEach(FolderViewStyle.allCases) { Label($0.title, systemImage: $0.symbol).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .help("Show items as icons, in a list, or in columns")
         }
         ToolbarItemGroup {
             Button { Task { await browser.createFolder() } } label: { Label("New Folder", systemImage: "folder.badge.plus") }

@@ -63,12 +63,20 @@ struct AppCommands: Commands {
     @Bindable var themes: ThemeStore
     @FocusedValue(\.browser) private var browser
     @FocusedValue(\.appModel) private var model
+    @AppStorage("folderViewStyle") private var style: FolderViewStyle = .list
 
     var body: some Commands {
         CommandGroup(after: .newItem) {
             Button("New Folder") { if let browser { Task { await browser.createFolder() } } }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
                 .disabled(browser?.isWritable != true)
+        }
+        CommandGroup(before: .toolbar) {
+            ForEach(FolderViewStyle.allCases) { option in
+                Toggle(option.title, isOn: Binding(get: { style == option }, set: { if $0 { style = option } }))
+                    .keyboardShortcut(option.shortcut, modifiers: .command)
+            }
+            Divider()
         }
         CommandGroup(after: .toolbar) {
             Picker("Theme", selection: $themes.theme) {
