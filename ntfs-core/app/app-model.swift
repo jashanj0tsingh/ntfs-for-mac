@@ -1,0 +1,250 @@
+import Foundation
+
+/// A copy in flight (or failed and awaiting dismissal).
+@MainActor
+@Observable
+public final class TransferJob: Identifiable {
+    public let id = UUID()
+    public let title: String
+    public let progress = TransferProgress()
+    let sourceStoreID: String
+    let destinationStoreID: String
+    public internal(set) var isActive = true
+    @ObservationIgnored var task: Task<Void, Never>?
+
+    init(title: String, sourceStoreID: String, destinationStoreID: String) {
+        self.title = title; self.sourceStoreID = sourceStoreID; self.destinationStoreID = destinationStoreID
+    }
+
+    public func cancel() { progress.cancel() }
+    public func finished() async { await task?.value }
+    func markRunningForTesting() { isActive = true }
+}
+
+/// App-wide state: drives, write sessions, clipboard and transfers.
+@MainActor
+@Observable
+public final class AppModel {
+    public private(set) var drives: [Drive] = []
+    public var selectedDriveID: String?
+    public private(set) var isRefreshing = false
+    public var errorMessage: String?
+    public private(set) var busyMessage: String?
+    public private(set) var transfers: [TransferJob] = []
+    private var writingDriveIDs: Set<String> = []
+
+    @ObservationIgnored private let driveListing: DriveListing
+    @ObservationIgnored private let sessions: WriteSessionManager
+    @ObservationIgnored private let pasteboard: PasteboardClient
+    @ObservationIgnored public let previews: PreviewStager
+    @ObservationIgnored private var browsers: [String: BrowserModel] = [:]
+    @ObservationIgnored private var clipboard: (store: FileStore, paths: [String], changeCount: Int)?
+
+    public init(drives: DriveListing = DriveService(), sessions: WriteSessionManager = WriteSessionManager(),
+                pasteboard: PasteboardClient = SystemPasteboard(), previews: PreviewStager = PreviewStager()) {
+        self.driveListing = drives; self.sessions = sessions; self.pasteboard = pasteboard; self.previews = previews
+    }
+
+    public var selectedDrive: Drive? { drives.first { $0.id == selectedDriveID } }
+
+    // MARK: Drives
+
+    public func refresh() async {
+        isRefreshing = true
+        defer { isRefreshing = false }
+        var externals: [Drive] = []
+        do { externals = try await driveListing.externalDrives() } catch { errorMessage = error.localizedDescription }
+
+        for id in writingDriveIDs where !externals.contains(where: { $0.id == id }) {
+            sessions.discard(id)          // unplugged mid-session
+            writingDriveIDs.remove(id)
+        }
+        drives = [driveListing.macDrive()] + externals
+        browsers = browsers.filter { key, _ in drives.contains { key.hasPrefix($0.id + "#") } }
+        if selectedDrive == nil {
+            selectedDriveID = externals.first(where: { $0.fileSystem == .ntfs })?.id ?? drives.first?.id
+        }
+    }
+
+    public func isWriting(_ drive: Drive) -> Bool { writingDriveIDs.contains(drive.id) }
+
+    public func volumeInfo(for drive: Drive) -> NTFSVolumeInfo? { try? sessions.volume(for: drive.id)?.info() }
+
+    /// The browser for a drive: the in-process volume during a write session, otherwise macOS's own mount.
+    public func browser(for drive: Drive) -> BrowserModel? {
+        let key = "\(drive.id)#\(isWriting(drive))"
+        if let cached = browsers[key] { return cached }
+        let browser: BrowserModel
+        if let volume = sessions.volume(for: drive.id) {
+            browser = BrowserModel(store: NTFSFileStore(volume: volume, id: drive.id), rootPath: "/", rootName: drive.name)
+        } else if let mount = drive.mountPoint {
+            browser = BrowserModel(store: LocalFileStore(isWritable: drive.isWritable), rootPath: mount.path, rootName: drive.name)
+        } else {
+            return nil
+        }
+        browsers[key] = browser
+        return browser
+    }
+
+    public func enableWriting(_ drive: Drive) async {
+        busyMessage = "Opening “\(drive.name)” for writing…"
+        defer { busyMessage = nil }
+        do {
+            _ = try await sessions.enableWriting(drive)
+            writingDriveIDs.insert(drive.id)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    public func finishWriting(_ drive: Drive) async {
+        guard !isBusy(drive) else { return }
+        busyMessage = "Saving changes to “\(drive.name)”…"
+        defer { busyMessage = nil }
+        do {
+            try await sessions.finishWriting(drive.id, deviceNode: drive.deviceNode)
+            writingDriveIDs.remove(drive.id)
+            previews.purge()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        await refresh()
+    }
+
+    public func eject(_ drive: Drive) async {
+        guard !isBusy(drive) else { return }
+        do {
+            try await sessions.eject(drive)
+            writingDriveIDs.remove(drive.id)
+            previews.purge()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        await refresh()
+    }
+
+    public func cancelAllTransfers() { for job in transfers { job.cancel() } }
+
+    /// True once every copy has ended and released its files. Thread-safe state only — safe to poll
+    /// from a run-loop timer while AppKit waits to terminate (the main queue may be blocked then).
+    public var transfersHaveStopped: Bool {
+        transfers.allSatisfy { job in
+            switch job.progress.snapshot.state {
+            case .finished, .cancelled, .failed: true
+            case .pending, .running: false
+            }
+        }
+    }
+
+    /// Quit path: cancel copies, wait for their threads to let go of every file, then flush and close.
+    public func prepareForTermination() async {
+        for job in transfers { job.cancel() }
+        for job in transfers { await job.finished() }
+        shutdown()
+        writingDriveIDs.removeAll()
+    }
+
+    /// Releases every drive synchronously (app termination).
+    public func shutdown() {
+        sessions.closeAll()
+        previews.purge()
+    }
+
+    private func isBusy(_ drive: Drive) -> Bool {
+        let busy = transfers.contains { $0.isActive && ($0.sourceStoreID == drive.id || $0.destinationStoreID == drive.id) }
+        if busy { errorMessage = "“\(drive.name)” is busy copying. Wait for it to finish or cancel the copy." }
+        return busy
+    }
+
+    // MARK: Clipboard
+
+    public func copy(_ items: [FileItem], from browser: BrowserModel) {
+        guard !items.isEmpty else { return }
+        if browser.store is LocalFileStore {
+            pasteboard.writeFileURLs(items.map(\.url))     // Finder can paste these too
+        } else {
+            pasteboard.clear()                              // in-process NTFS paths mean nothing to other apps
+        }
+        clipboard = (browser.store, items.map(\.path), pasteboard.changeCount)
+    }
+
+    private var pasteSource: (store: FileStore, paths: [String])? {
+        if let clipboard, clipboard.changeCount == pasteboard.changeCount { return (clipboard.store, clipboard.paths) }
+        let urls = pasteboard.readFileURLs()
+        return urls.isEmpty ? nil : (LocalFileStore(), urls.map(\.path))
+    }
+
+    public func canPaste(into browser: BrowserModel) -> Bool { browser.isWritable && pasteSource != nil }
+
+    @discardableResult
+    public func paste(into browser: BrowserModel) async -> TransferJob? {
+        guard browser.isWritable else { errorMessage = TransferError.destinationReadOnly.localizedDescription; return nil }
+        guard let source = pasteSource else { return nil }
+        return startTransfer(sources: source.paths, from: source.store, into: browser.currentPath, on: browser.store,
+                             title: title(count: source.paths.count, into: browser))
+    }
+
+    /// Files dropped from Finder.
+    @discardableResult
+    public func importURLs(_ urls: [URL], into browser: BrowserModel) async -> TransferJob? {
+        guard browser.isWritable else { errorMessage = TransferError.destinationReadOnly.localizedDescription; return nil }
+        return startTransfer(sources: urls.map(\.path), from: LocalFileStore(), into: browser.currentPath, on: browser.store,
+                             title: title(count: urls.count, into: browser))
+    }
+
+    private func title(count: Int, into browser: BrowserModel) -> String {
+        "Copying \(count) item\(count == 1 ? "" : "s") to “\(browser.breadcrumbs.last?.name ?? browser.rootName)”"
+    }
+
+    // MARK: Transfers
+
+    @discardableResult
+    public func startTransfer(sources: [String], from source: FileStore, into directory: String, on destination: FileStore, title: String) -> TransferJob {
+        let job = TransferJob(title: title, sourceStoreID: source.id, destinationStoreID: destination.id)
+        transfers.append(job)
+        let progress = job.progress
+        // The copy starts right away on its own thread — it must never wait for the main actor
+        // (which may be busy, or blocked while AppKit waits to terminate).
+        let work = Task.detached(priority: .userInitiated) { () -> Error? in
+            do {
+                let plan = try TransferPlanner.plan(sources: sources, from: source, into: directory, on: destination, policy: .keepBoth)
+                try TransferEngine().run(plan, from: source, to: destination, progress: progress)
+                return nil
+            } catch {
+                if progress.snapshot.state == .pending { progress.end(.failed(error.localizedDescription)) }
+                return error
+            }
+        }
+        job.task = Task { [weak self] in
+            let failure = await work.value
+            job.isActive = false
+            guard let self else { return }
+            if failure == nil || progress.snapshot.state == .cancelled { self.dismiss(job) }
+            for browser in self.browsers.values where browser.store === destination && browser.currentPath == directory {
+                await browser.reload()
+            }
+        }
+        return job
+    }
+
+    public func dismiss(_ job: TransferJob) {
+        transfers.removeAll { $0 === job }
+    }
+
+    // MARK: Inspector & preview
+
+    public func summary(of item: FileItem, in browser: BrowserModel) async -> FolderSummary? {
+        let store = browser.store
+        return try? await Task.detached(priority: .utility) { try FolderSizer.measure(item.path, in: store) }.value
+    }
+
+    public func previewURL(for item: FileItem, in browser: BrowserModel) async -> URL? {
+        let (store, previews) = (browser.store, previews)
+        do {
+            return try await Task.detached(priority: .userInitiated) { try previews.previewURL(for: item, in: store) }.value
+        } catch {
+            errorMessage = error.localizedDescription
+            return nil
+        }
+    }
+}

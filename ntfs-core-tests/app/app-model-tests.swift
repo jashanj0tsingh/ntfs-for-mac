@@ -1,0 +1,335 @@
+import XCTest
+import AppKit
+@testable import NTFSCore
+
+@MainActor
+final class AppModelTests: XCTestCase {
+    private var home: URL!
+    private var board: NSPasteboard!
+
+    override func setUp() async throws {
+        home = try makeTemporaryDirectory()
+        board = NSPasteboard(name: .init("app-model-\(UUID())"))
+    }
+
+    override func tearDown() async throws {
+        board.releaseGlobally()
+    }
+
+    func test_refreshListsTheMacAndExternalDrivesAndSelectsTheFirstNTFS() async {
+        let sut = makeSUT(externals: [.stub(id: "disk4s1", fileSystem: .fat), .stub(id: "disk5s1")])
+        await sut.refresh()
+        XCTAssertEqual(sut.drives.map(\.id), [Drive.macID, "disk4s1", "disk5s1"])
+        XCTAssertEqual(sut.selectedDriveID, "disk5s1")
+        XCTAssertFalse(sut.isRefreshing)
+    }
+
+    func test_refreshFailureStillShowsTheMac() async {
+        let sut = makeSUT(externals: nil)
+        await sut.refresh()
+        XCTAssertEqual(sut.drives.map(\.id), [Drive.macID])
+        XCTAssertNotNil(sut.errorMessage)
+    }
+
+    func test_readOnlyNTFSBrowsesThroughMacOSMount() async throws {
+        let mount = try makeTemporaryDirectory()
+        let sut = makeSUT(externals: [.stub(id: "disk5s1", mountPoint: mount)])
+        await sut.refresh()
+        let browser = try XCTUnwrap(sut.browser(for: sut.selectedDrive!))
+        XCTAssertEqual(browser.currentPath, mount.path)
+        XCTAssertFalse(browser.isWritable)
+        XCTAssertFalse(sut.isWriting(sut.selectedDrive!))
+    }
+
+    func test_unmountedDriveWithoutSessionHasNoBrowser() async {
+        let sut = makeSUT(externals: [.stub(id: "disk5s1", mountPoint: nil)])
+        await sut.refresh()
+        XCTAssertNil(sut.browser(for: sut.selectedDrive!))
+    }
+
+    func test_enableWritingSwitchesToTheInProcessVolume() async throws {
+        let sut = makeSUT(externals: [.stub(id: "disk5s1")], image: try NTFSImage.make(in: self))
+        await sut.refresh()
+        let drive = try XCTUnwrap(sut.selectedDrive)
+
+        await sut.enableWriting(drive)
+
+        XCTAssertNil(sut.errorMessage)
+        XCTAssertNil(sut.busyMessage)
+        XCTAssertTrue(sut.isWriting(drive))
+        let browser = try XCTUnwrap(sut.browser(for: drive))
+        XCTAssertEqual(browser.currentPath, "/")
+        XCTAssertTrue(browser.isWritable)
+        XCTAssertEqual(sut.volumeInfo(for: drive)?.label, "TESTNTFS")
+    }
+
+    func test_enableWritingFailureIsReported() async throws {
+        let sut = makeSUT(externals: [.stub(id: "disk5s1")], image: nil)
+        await sut.refresh()
+        await sut.enableWriting(sut.selectedDrive!)
+        XCTAssertNotNil(sut.errorMessage)
+        XCTAssertFalse(sut.isWriting(sut.selectedDrive!))
+    }
+
+    func test_copyFromNTFSPasteOntoTheMac() async throws {
+        let image = try NTFSImage.make(in: self)
+        let sut = makeSUT(externals: [.stub(id: "disk5s1")], image: image)
+        await sut.refresh()
+        let ntfs = try XCTUnwrap(sut.selectedDrive)
+        await sut.enableWriting(ntfs)
+        let ntfsBrowser = try XCTUnwrap(sut.browser(for: ntfs))
+        try write(Data("from windows".utf8), "/notes.txt", ntfsBrowser.store)
+        await ntfsBrowser.reload()
+
+        sut.copy(ntfsBrowser.visibleItems, from: ntfsBrowser)
+        XCTAssertEqual(board.readObjects(forClasses: [NSURL.self])?.count ?? 0, 0, "NTFS-internal paths aren't offered to other apps")
+        let mac = try XCTUnwrap(sut.browser(for: sut.drives[0]))
+        XCTAssertTrue(sut.canPaste(into: mac))
+        let maybeJob = await sut.paste(into: mac)
+        let job = try XCTUnwrap(maybeJob)
+        await job.finished()
+
+        XCTAssertEqual(try String(contentsOf: home.appendingPathComponent("notes.txt"), encoding: .utf8), "from windows")
+        XCTAssertTrue(mac.visibleItems.contains { $0.name == "notes.txt" }, "destination refreshed")
+        XCTAssertEqual(job.progress.snapshot.state, .finished)
+    }
+
+    func test_copyOnTheMacPutsFileURLsOnThePasteboardForFinder() async throws {
+        try Data("x".utf8).write(to: home.appendingPathComponent("doc.txt"))
+        let sut = makeSUT(externals: [])
+        await sut.refresh()
+        let mac = try XCTUnwrap(sut.browser(for: sut.drives[0]))
+        await mac.reload()
+        sut.copy(mac.visibleItems, from: mac)
+        XCTAssertEqual(SystemPasteboard(board).readFileURLs().map(\.path), [home.path + "/doc.txt"])
+    }
+
+    func test_pasteFilesCopiedInFinderOntoNTFS() async throws {
+        let outside = try makeTemporaryDirectory()
+        try Data("finder".utf8).write(to: outside.appendingPathComponent("f.txt"))
+        let sut = makeSUT(externals: [.stub(id: "disk5s1")], image: try NTFSImage.make(in: self))
+        await sut.refresh()
+        await sut.enableWriting(sut.selectedDrive!)
+        let ntfs = try XCTUnwrap(sut.browser(for: sut.selectedDrive!))
+        SystemPasteboard(board).writeFileURLs([outside.appendingPathComponent("f.txt")])   // as Finder would
+
+        let maybeJob = await sut.paste(into: ntfs)
+        let job = try XCTUnwrap(maybeJob)
+        await job.finished()
+
+        XCTAssertEqual(try ntfs.store.list("/", showHidden: false).map(\.name), ["f.txt"])
+    }
+
+    func test_dropURLsImportsThem() async throws {
+        let outside = try makeTemporaryDirectory()
+        try Data("drop".utf8).write(to: outside.appendingPathComponent("d.txt"))
+        let sut = makeSUT(externals: [.stub(id: "disk5s1")], image: try NTFSImage.make(in: self))
+        await sut.refresh()
+        await sut.enableWriting(sut.selectedDrive!)
+        let ntfs = try XCTUnwrap(sut.browser(for: sut.selectedDrive!))
+
+        let maybeJob = await sut.importURLs([outside.appendingPathComponent("d.txt")], into: ntfs)
+        let job = try XCTUnwrap(maybeJob)
+        await job.finished()
+        XCTAssertTrue(ntfs.store.exists("/d.txt"))
+    }
+
+    func test_pasteIntoReadOnlyIsRefused() async throws {
+        let mount = try makeTemporaryDirectory()
+        let sut = makeSUT(externals: [.stub(id: "disk5s1", mountPoint: mount)])
+        await sut.refresh()
+        let ro = try XCTUnwrap(sut.browser(for: sut.selectedDrive!))
+        SystemPasteboard(board).writeFileURLs([home])
+        XCTAssertFalse(sut.canPaste(into: ro))
+        let job = await sut.paste(into: ro)
+        XCTAssertNil(job)
+        XCTAssertNotNil(sut.errorMessage)
+    }
+
+    func test_pasteWithNothingCopiedDoesNothing() async throws {
+        let sut = makeSUT(externals: [])
+        await sut.refresh()
+        let mac = try XCTUnwrap(sut.browser(for: sut.drives[0]))
+        board.clearContents()
+        XCTAssertFalse(sut.canPaste(into: mac))
+        let job = await sut.paste(into: mac)
+        XCTAssertNil(job)
+    }
+
+    func test_finishWritingHandsTheDriveBack() async throws {
+        let sut = makeSUT(externals: [.stub(id: "disk5s1")], image: try NTFSImage.make(in: self))
+        await sut.refresh()
+        let drive = sut.selectedDrive!
+        await sut.enableWriting(drive)
+        await sut.finishWriting(drive)
+        XCTAssertFalse(sut.isWriting(drive))
+        XCTAssertNil(sut.errorMessage)
+    }
+
+    func test_ejectRefusesWhileCopying() async throws {
+        let sut = makeSUT(externals: [.stub(id: "disk5s1")], image: try NTFSImage.make(in: self))
+        await sut.refresh()
+        let drive = sut.selectedDrive!
+        await sut.enableWriting(drive)
+        let job = sut.startTransfer(sources: [], from: LocalFileStore(), into: "/", on: sut.browser(for: drive)!.store, title: "t")
+        job.markRunningForTesting()
+        await sut.eject(drive)
+        XCTAssertNotNil(sut.errorMessage)
+        XCTAssertTrue(sut.isWriting(drive))
+    }
+
+    func test_unpluggedDriveSessionIsClosed() async throws {
+        let listing = FakeDriveListing(home: home, externals: [.stub(id: "disk5s1")])
+        let sut = makeSUT(listing: listing, image: try NTFSImage.make(in: self))
+        await sut.refresh()
+        await sut.enableWriting(sut.selectedDrive!)
+        listing.externals = []
+        await sut.refresh()
+        XCTAssertEqual(sut.drives.map(\.id), [Drive.macID])
+        XCTAssertEqual(sut.selectedDriveID, Drive.macID)
+        XCTAssertFalse(sut.isWriting(.stub(id: "disk5s1")))
+    }
+
+    func test_failedTransfersStayVisibleUntilDismissed() async throws {
+        let sut = makeSUT(externals: [])
+        await sut.refresh()
+        let job = sut.startTransfer(sources: ["/nope/\(UUID())"], from: LocalFileStore(), into: home.path, on: LocalFileStore(), title: "x")
+        await job.finished()
+        if case .failed = job.progress.snapshot.state {} else { XCTFail("expected failure") }
+        XCTAssertEqual(sut.transfers.count, 1)
+        sut.dismiss(job)
+        XCTAssertTrue(sut.transfers.isEmpty)
+    }
+
+    func test_doesNotLeak() async {
+        let sut = makeSUT(externals: [])
+        await sut.refresh()
+        trackForMemoryLeaks(sut)
+    }
+
+    // MARK: helpers
+
+    private func makeSUT(externals: [Drive]?, image: NTFSImage? = nil) -> AppModel {
+        makeSUT(listing: FakeDriveListing(home: home, externals: externals), image: image)
+    }
+
+    private func makeSUT(listing: FakeDriveListing, image: NTFSImage?) -> AppModel {
+        let runner = FakeCommandRunner()
+        for verb in ["unmount", "mount"] { runner.respond([verb, "/dev/disk5s1"], with: Data()) }
+        runner.respond(["eject", "disk9"], with: Data())
+        return AppModel(drives: listing,
+                        sessions: WriteSessionManager(runner: runner, opener: FakeOpener(image: image)),
+                        pasteboard: SystemPasteboard(board),
+                        previews: PreviewStager(cacheDirectory: home.appendingPathComponent(".previews")))
+    }
+
+    private func write(_ data: Data, _ path: String, _ store: FileStore) throws {
+        let w = try store.createForWriting(path, size: Int64(data.count))
+        try data.withUnsafeBytes { try w.write($0.baseAddress!, count: data.count, at: 0) }
+        try w.finish(modified: nil)
+    }
+}
+
+final class FakeDriveListing: DriveListing, @unchecked Sendable {
+    let home: URL
+    var externals: [Drive]?
+    init(home: URL, externals: [Drive]?) { self.home = home; self.externals = externals }
+
+    func externalDrives() async throws -> [Drive] {
+        guard let externals else { throw CommandError.failed(status: 1, message: "diskutil exploded") }
+        return externals
+    }
+
+    func macDrive() -> Drive {
+        Drive(id: Drive.macID, name: "Mac", kind: .mac, fileSystem: .apfs, mountPoint: home, deviceNode: nil,
+              wholeDisk: nil, busProtocol: nil, totalBytes: 100, freeBytes: 50, isWritable: true)
+    }
+}
+
+@MainActor
+final class AppModelInspectorTests: XCTestCase {
+    func test_folderSummaryAndPreviewThroughTheModel() async throws {
+        let home = try makeTemporaryDirectory()
+        try FileManager.default.createDirectory(at: home.appendingPathComponent("D"), withIntermediateDirectories: false)
+        try Data(count: 7).write(to: home.appendingPathComponent("D/x"))
+        let board = NSPasteboard(name: .init("inspector-\(UUID())"))
+        defer { board.releaseGlobally() }
+        let sut = AppModel(drives: FakeDriveListing(home: home, externals: []),
+                           sessions: WriteSessionManager(runner: FakeCommandRunner(), opener: FakeOpener(image: nil)),
+                           pasteboard: SystemPasteboard(board), previews: PreviewStager(cacheDirectory: home.appendingPathComponent(".p")))
+        await sut.refresh()
+        let browser = try XCTUnwrap(sut.browser(for: sut.drives[0]))
+        await browser.reload()
+        let folder = try XCTUnwrap(browser.visibleItems.first { $0.name == "D" })
+
+        let summary = await sut.summary(of: folder, in: browser)
+        XCTAssertEqual(summary, FolderSummary(files: 1, folders: 0, bytes: 7))
+
+        let none = await sut.previewURL(for: folder, in: browser)
+        XCTAssertNil(none)
+        XCTAssertNotNil(sut.errorMessage)
+        _ = await browser.open(folder)
+        let file = try XCTUnwrap(browser.visibleItems.first)
+        let url = await sut.previewURL(for: file, in: browser)
+        XCTAssertEqual(url?.path, home.path + "/D/x")
+        sut.shutdown()
+    }
+}
+
+@MainActor
+final class AppModelTerminationTests: XCTestCase {
+    func test_prepareForTerminationCancelsCopiesThenFlushesAndClosesVolumes() async throws {
+        let home = try makeTemporaryDirectory()
+        try randomData(30 * 1024 * 1024).write(to: home.appendingPathComponent("big.bin"))
+        let board = NSPasteboard(name: .init("terminate-\(UUID())"))
+        defer { board.releaseGlobally() }
+        let runner = FakeCommandRunner()
+        runner.respond(["unmount", "/dev/disk5s1"], with: Data())
+        let image = try NTFSImage.make(in: self)
+        let sut = AppModel(drives: FakeDriveListing(home: home, externals: [.stub(id: "disk5s1")]),
+                           sessions: WriteSessionManager(runner: runner, opener: FakeOpener(image: image)),
+                           pasteboard: SystemPasteboard(board), previews: PreviewStager(cacheDirectory: home.appendingPathComponent(".p")))
+        await sut.refresh()
+        let drive = try XCTUnwrap(sut.selectedDrive)
+        await sut.enableWriting(drive)
+        let ntfs = try XCTUnwrap(sut.browser(for: drive))
+        let maybeJob = await sut.importURLs([home.appendingPathComponent("big.bin")], into: ntfs)
+        let job = try XCTUnwrap(maybeJob)
+
+        await sut.prepareForTermination()
+
+        XCTAssertFalse(job.isActive)
+        XCTAssertFalse(sut.isWriting(drive))
+        // The volume was cleanly unmounted: it remounts, and no half-written file is left behind.
+        let reopened = try image.mount(readOnly: true)
+        XCTAssertFalse(try reopened.info().wasDirty)
+        let leftovers = try reopened.list("/")
+        XCTAssertTrue(leftovers.isEmpty || leftovers.allSatisfy { $0.size == 30 * 1024 * 1024 }, "either cancelled cleanly or finished")
+    }
+}
+
+@MainActor
+final class AppModelQuitPollingTests: XCTestCase {
+    func test_cancelAllTransfersAndPollUntilStoppedWithoutTheMainQueue() async throws {
+        let home = try makeTemporaryDirectory()
+        try randomData(40 * 1024 * 1024).write(to: home.appendingPathComponent("big.bin"))
+        let board = NSPasteboard(name: .init("quit-\(UUID())"))
+        defer { board.releaseGlobally() }
+        let sut = AppModel(drives: FakeDriveListing(home: home, externals: []),
+                           sessions: WriteSessionManager(runner: FakeCommandRunner(), opener: FakeOpener(image: nil)),
+                           pasteboard: SystemPasteboard(board), previews: PreviewStager(cacheDirectory: home.appendingPathComponent(".p")))
+        XCTAssertTrue(sut.transfersHaveStopped, "nothing running")
+        let out = try makeTemporaryDirectory()
+        let job = sut.startTransfer(sources: [home.path + "/big.bin"], from: LocalFileStore(), into: out.path, on: LocalFileStore(), title: "t")
+
+        sut.cancelAllTransfers()
+        // Polling must work from a plain thread loop, i.e. without awaiting MainActor work.
+        let deadline = Date().addingTimeInterval(10)
+        while !sut.transfersHaveStopped && Date() < deadline { usleep(10_000) }
+
+        XCTAssertTrue(sut.transfersHaveStopped)
+        XCTAssertTrue(job.progress.isCancelled)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: out.path + "/big.bin"), "partial file removed before 'stopped' is reported")
+        await job.finished()
+    }
+}
