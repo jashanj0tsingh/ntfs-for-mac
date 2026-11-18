@@ -1,0 +1,121 @@
+name: ntfs-for-mac
+
+options:
+  bundleIdPrefix: io.github.ntfs-for-mac
+  deploymentTarget:
+    macOS: "26.0"          # macOS 26 Tahoe — the last release that supports Intel Macs
+  createIntermediateGroups: true
+  developmentLanguage: en
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    MACOSX_DEPLOYMENT_TARGET: "26.0"
+    ARCHS: "$(ARCHS_STANDARD)"          # universal: x86_64 + arm64
+    ONLY_ACTIVE_ARCH[config=Debug]: YES
+    ONLY_ACTIVE_ARCH[config=Release]: NO
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ENABLE_HARDENED_RUNTIME: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    DEAD_CODE_STRIPPING: YES
+    CODE_SIGN_STYLE: Automatic
+    CODE_SIGN_IDENTITY: "-"
+    SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
+    GCC_TREAT_WARNINGS_AS_ERRORS: YES
+    SWIFT_INCLUDE_PATHS: "$(SRCROOT)/ntfs-bridge/include"
+
+targets:
+  ntfs-3g:
+    # libntfs-3g (vendored, GPL-2.0-or-later) + our C bridge, as one static library.
+    type: library.static
+    platform: macOS
+    sources:
+      - path: vendor/ntfs-3g/libntfs-3g
+        compilerFlags: ["-w"]          # upstream code: don't fail our -Werror build on its warnings
+      - path: ntfs-bridge/ntfs-bridge.c
+    settings:
+      base:
+        PRODUCT_NAME: ntfs3g
+        GCC_PREPROCESSOR_DEFINITIONS: ["$(inherited)", "HAVE_CONFIG_H=1"]
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/vendor/ntfs-3g"
+          - "$(SRCROOT)/vendor/ntfs-3g/include/ntfs-3g"
+          - "$(SRCROOT)/ntfs-bridge/include"
+        CLANG_WARN_DOCUMENTATION_COMMENTS: NO
+        GCC_OPTIMIZATION_LEVEL[config=Release]: "3"   # hot path for every byte copied
+
+  ntfs-core:
+    type: framework
+    platform: macOS
+    sources: [ntfs-core]
+    dependencies:
+      - target: ntfs-3g
+        link: true
+      - sdk: CoreFoundation.framework
+    settings:
+      base:
+        PRODUCT_NAME: NTFSCore
+        PRODUCT_MODULE_NAME: NTFSCore
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.ntfs-for-mac.core
+        GENERATE_INFOPLIST_FILE: YES
+        SKIP_INSTALL: YES
+        DEFINES_MODULE: YES
+    scheme:
+      testTargets: [ntfs-core-tests]
+      gatherCoverageData: true
+
+  ntfs-core-tests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: ntfs-core-tests
+        excludes: [fixtures]
+      - path: ntfs-core-tests/fixtures
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - target: ntfs-core
+    settings:
+      base:
+        PRODUCT_NAME: NTFSCoreTests
+        PRODUCT_MODULE_NAME: NTFSCoreTests
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.ntfs-for-mac.core-tests
+        GENERATE_INFOPLIST_FILE: YES
+
+  ntfs-for-mac:
+    type: application
+    platform: macOS
+    sources: [ntfs-for-mac]
+    dependencies:
+      - target: ntfs-core
+        embed: true
+    settings:
+      base:
+        PRODUCT_NAME: "NTFS for Mac"
+        PRODUCT_MODULE_NAME: NTFSForMac
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.ntfs-for-mac.app
+        INFOPLIST_FILE: ntfs-for-mac/Info.plist
+        CODE_SIGN_ENTITLEMENTS: ntfs-for-mac/ntfs-for-mac.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks"
+
+schemes:
+  ntfs-for-mac:
+    build:
+      targets:
+        ntfs-for-mac: all
+        ntfs-core: all
+        ntfs-core-tests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      gatherCoverageData: true
+      coverageTargets: [ntfs-core]
+      targets:
+        - name: ntfs-core-tests
+          parallelizable: false
+    archive:
+      config: Release
