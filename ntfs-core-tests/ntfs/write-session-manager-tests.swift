@@ -51,9 +51,28 @@ final class WriteSessionManagerTests: XCTestCase {
         runner.respond(["unmount", "/dev/disk9s1"], with: Data())
         runner.respond(["mount", "/dev/disk9s1"], with: Data())
         let opener = FakeOpener(image: nil)
-        do { _ = try await WriteSessionManager(runner: runner, opener: opener).enableWriting(.stub(id: "disk9s1")); XCTFail("expected throw") }
-        catch { XCTAssertEqual((error as? NTFSError)?.code, EACCES) }
+        var restoring = 0
+        do {
+            _ = try await WriteSessionManager(runner: runner, opener: opener).enableWriting(.stub(id: "disk9s1")) { restoring += 1 }
+            XCTFail("expected throw")
+        } catch { XCTAssertEqual((error as? NTFSError)?.code, EACCES) }
         XCTAssertEqual(runner.calls.map(\.1), [["unmount", "/dev/disk9s1"], ["mount", "/dev/disk9s1"]])
+        XCTAssertEqual(restoring, 1, "caller told the drive is being remounted")
+    }
+
+    func test_failedOpenThenFailedRemountSaysSo() async throws {
+        let runner = FakeCommandRunner()
+        runner.respond(["unmount", "/dev/disk9s1"], with: Data())
+        runner.respond(["mount", "/dev/disk9s1"], with: Data(), status: 1)
+        do { _ = try await WriteSessionManager(runner: runner, opener: FakeOpener(image: nil)).enableWriting(.stub(id: "disk9s1")); XCTFail("expected throw") }
+        catch { XCTAssertEqual(error as? WriteSessionError, .remountFailed("Command failed (1).")) }
+    }
+
+    func test_anUnmountedDriveIsNotMountedAfterAFailedOpen() async throws {
+        let runner = FakeCommandRunner()
+        do { _ = try await WriteSessionManager(runner: runner, opener: FakeOpener(image: nil)).enableWriting(.stub(id: "disk9s1", mountPoint: nil)); XCTFail("expected throw") }
+        catch { XCTAssertEqual((error as? NTFSError)?.code, EACCES) }
+        XCTAssertTrue(runner.calls.isEmpty, "it wasn't mounted before, so it isn't mounted after")
     }
 
     func test_finishWritingClosesTheVolumeOffTheMainThread() async throws {
@@ -73,7 +92,6 @@ final class WriteSessionManagerTests: XCTestCase {
         try await finishing.value
         XCTAssertLessThan(mainActorFree, try XCTUnwrap(released.values.first), "the UI thread wasn't blocked by close()")
     }
-
 
     func test_nonNTFSOrDevicelessDrivesAreRejected() async {
         let sut = WriteSessionManager(runner: FakeCommandRunner(), opener: FakeOpener(image: nil))
@@ -180,12 +198,16 @@ final class WriteSessionManagerTests: XCTestCase {
 
 final class FakeOpener: NTFSVolumeOpening, @unchecked Sendable {
     let image: NTFSImage?
+    let failure: NTFSError
     private(set) var opened: [String] = []
-    init(image: NTFSImage?) { self.image = image }
+    /// No image: opening fails with `failure`, by default a cancelled password prompt.
+    init(image: NTFSImage?, failure: NTFSError = NTFSError(code: EACCES, operation: "authorize")) {
+        self.image = image; self.failure = failure
+    }
 
     func open(device: String, writable: Bool) async throws -> NTFSVolume {
         opened.append(device)
-        guard let image else { throw NTFSError(code: EACCES, operation: "authorize") }
+        guard let image else { throw failure }
         return try image.mount(readOnly: !writable)
     }
 }

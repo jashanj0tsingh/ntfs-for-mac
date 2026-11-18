@@ -28,6 +28,8 @@ public enum DriveActivity: Equatable, Sendable {
     case openingForWriting
     /// Session closed; waiting for macOS to check and mount the drive again.
     case handingBack
+    /// Waiting for macOS to mount the drive (Mount, or after the password prompt was cancelled).
+    case remounting
 }
 
 /// A drive's size and free space.
@@ -147,19 +149,25 @@ public final class AppModel {
     }
 
     public func enableWriting(_ drive: Drive) async {
-        guard !isBusy(drive) else { return }      // unmounting would pull the drive out from under the copy
+        guard activity(for: drive) == .idle, !isBusy(drive) else { return }   // unmounting would pull the drive out from under a copy
         activities[drive.id] = .openingForWriting
         defer { activities[drive.id] = nil }
         do {
-            _ = try await sessions.enableWriting(drive)
+            _ = try await sessions.enableWriting(drive) { [weak self] in self?.activities[drive.id] = .remounting }
             writingDriveIDs.insert(drive.id)
+        } catch let error as NTFSError where error.code == EACCES && error.operation == "authorize" {
+            await refresh()                                   // the user cancelled the password prompt: not an error
+        } catch WriteSessionError.remountFailed(let why) {
+            errorMessage = "macOS couldn’t mount “\(drive.name)” again (\(why)). Click Mount, or unplug and reconnect it."
+            await refresh()
         } catch {
             errorMessage = error.localizedDescription
+            await refresh()
         }
     }
 
     public func finishWriting(_ drive: Drive) async {
-        guard !isBusy(drive) else { return }
+        guard activity(for: drive) == .idle, !isBusy(drive) else { return }
         activities[drive.id] = .handingBack
         defer { activities[drive.id] = nil }
         do {
@@ -179,6 +187,9 @@ public final class AppModel {
 
     /// Asks macOS to mount a drive it left unmounted (read-only for NTFS).
     public func mount(_ drive: Drive) async {
+        guard activity(for: drive) == .idle else { return }    // already mounting: don't race diskutil
+        activities[drive.id] = .remounting
+        defer { activities[drive.id] = nil }
         do {
             try await sessions.mount(drive)
         } catch {
@@ -188,7 +199,7 @@ public final class AppModel {
     }
 
     public func eject(_ drive: Drive) async {
-        guard !isBusy(drive) else { return }
+        guard activity(for: drive) == .idle, !isBusy(drive) else { return }
         do {
             try await sessions.eject(drive)
             writingDriveIDs.remove(drive.id)

@@ -4,9 +4,12 @@ public enum WriteSessionError: Error, Equatable, LocalizedError {
     case notNTFS
     case noDevice
     case volumeBusy(String)
+    /// Opening for writing failed, and so did giving the drive back to macOS.
+    case remountFailed(String)
 
     public var errorDescription: String? {
         switch self {
+        case .remountFailed(let why): "macOS couldn’t mount the drive again (\(why))."
         case .notNTFS: "Only NTFS drives need write access enabled."
         case .noDevice: "This drive has no usable device."
         case .volumeBusy(let name): "“\(name)” is in use by another app. Close any open files on it and try again."
@@ -43,7 +46,9 @@ public final class WriteSessionManager {
 
     /// Unmounts the drive from macOS, then opens it read/write in-process.
     /// If Windows left it hibernated, the returned volume is read-only (check `info().isReadOnly`).
-    public func enableWriting(_ drive: Drive) async throws -> NTFSVolume {
+    /// If opening fails (e.g. the password prompt was cancelled), a drive that was mounted is mounted again;
+    /// `onRestoring` is called first so the UI can say so. If that remount fails, throws `remountFailed`.
+    public func enableWriting(_ drive: Drive, onRestoring: () -> Void = {}) async throws -> NTFSVolume {
         if let existing = sessions[drive.id] { return existing.volume }
         guard drive.fileSystem == .ntfs else { throw WriteSessionError.notNTFS }
         guard let device = drive.deviceNode, let raw = drive.rawDeviceNode else { throw WriteSessionError.noDevice }
@@ -57,7 +62,11 @@ public final class WriteSessionManager {
             sessions[drive.id] = (volume, device)
             return volume
         } catch {
-            _ = try? await runner.run(Self.diskutil, ["mount", device])
+            if drive.isMounted {
+                onRestoring()
+                do { _ = try await runner.output(Self.diskutil, ["mount", device]) }
+                catch { throw WriteSessionError.remountFailed(error.localizedDescription) }
+            }
             throw error
         }
     }

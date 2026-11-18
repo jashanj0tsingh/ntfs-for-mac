@@ -21,12 +21,13 @@ struct DriveDetailView: View {
         .navigationSubtitle(subtitle)
     }
 
-    /// Debug builds only: `NTFS_DRIVE_STATE=opening|handingBack|unmounted` shows that state, for snapshots.
+    /// Debug builds only: `NTFS_DRIVE_STATE=opening|handingBack|remounting|unmounted` shows that state, for snapshots.
     private var forcedState: DriveActivity? {
         #if DEBUG
         switch ProcessInfo.processInfo.environment["NTFS_DRIVE_STATE"] {
         case "opening": return .openingForWriting
         case "handingBack": return .handingBack
+        case "remounting": return .remounting
         case "unmounted": return .idle
         default: return nil
         }
@@ -47,6 +48,10 @@ struct DriveDetailView: View {
             case .handingBack:
                 DriveStateView(symbol: "externaldrive.badge.checkmark", title: "Handing “\(drive.name)” back to macOS…",
                                message: "Your changes are saved. macOS is checking the drive; it reappears in Finder when that’s done.",
+                               working: true)
+            case .remounting:
+                DriveStateView(symbol: "externaldrive.badge.timemachine", title: "Mounting “\(drive.name)”…",
+                               message: "macOS is checking the drive. It appears here and in Finder when it’s ready.",
                                working: true)
             case .idle:
                 DriveStateView(symbol: "externaldrive", title: "Not mounted",
@@ -70,6 +75,7 @@ struct DriveDetailView: View {
         switch model.activity(for: drive) {
         case .openingForWriting: return "Opening for writing…"
         case .handingBack: return "Handing back to macOS…"
+        case .remounting: return "Mounting…"
         case .idle: return model.isWriting(drive) || drive.isWritable ? "Read & Write" : "Read-only"
         }
     }

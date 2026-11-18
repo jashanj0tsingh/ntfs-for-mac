@@ -64,11 +64,61 @@ final class AppModelTests: XCTestCase {
     }
 
     func test_enableWritingFailureIsReported() async throws {
-        let sut = makeSUT(externals: [.stub(id: "disk5s1")], image: nil)
+        let failure = NTFSError(code: EIO, operation: "mount")
+        let sut = makeSUT(listing: FakeDriveListing(home: home, externals: [.stub(id: "disk5s1")]), runner: makeRunner(),
+                          opener: FakeOpener(image: nil, failure: failure))
         await sut.refresh()
         await sut.enableWriting(sut.selectedDrive!)
-        XCTAssertNotNil(sut.errorMessage)
+        XCTAssertEqual(sut.errorMessage, failure.localizedDescription)
         XCTAssertFalse(sut.isWriting(sut.selectedDrive!))
+    }
+
+    func test_cancellingThePasswordPromptQuietlyGivesTheDriveBack() async throws {
+        let runner = GatedRunner(gating: ["mount", "/dev/disk5s1"])
+        runner.inner.respond(["unmount", "/dev/disk5s1"], with: Data())
+        runner.inner.respond(["mount", "/dev/disk5s1"], with: Data())
+        let sut = makeSUT(listing: FakeDriveListing(home: home, externals: [.stub(id: "disk5s1")]), runner: runner,
+                          opener: FakeOpener(image: nil))                      // the user presses Cancel
+        await sut.refresh()
+        let drive = sut.selectedDrive!
+        let enabling = Task { await sut.enableWriting(drive) }
+        await runner.gate.waitUntilHit()
+        XCTAssertEqual(sut.activity(for: drive), .remounting, "says the drive is being mounted again, not 'opening'")
+        runner.gate.open()
+        await enabling.value
+        XCTAssertEqual(sut.activity(for: drive), .idle)
+        XCTAssertNil(sut.errorMessage, "cancelling is not an error")
+        XCTAssertFalse(sut.isWriting(drive))
+        XCTAssertEqual(runner.inner.calls.map(\.1), [["unmount", "/dev/disk5s1"], ["mount", "/dev/disk5s1"]])
+    }
+
+    func test_cancelledPromptButFailedRemountIsReported() async throws {
+        let runner = makeRunner()
+        runner.respond(["mount", "/dev/disk5s1"], with: Data(), status: 1)
+        let sut = makeSUT(listing: FakeDriveListing(home: home, externals: [.stub(id: "disk5s1")]), runner: runner,
+                          opener: FakeOpener(image: nil))
+        await sut.refresh()
+        await sut.enableWriting(sut.selectedDrive!)
+        XCTAssertEqual(sut.errorMessage, "macOS couldn’t mount “Stub” again (Command failed (1).). Click Mount, or unplug and reconnect it.")
+        XCTAssertEqual(sut.activity(for: sut.selectedDrive!), .idle)
+    }
+
+    func test_mountCannotRunTwiceAtOnce() async throws {
+        let runner = GatedRunner(gating: ["mount", "/dev/disk5s1"])
+        runner.inner.respond(["mount", "/dev/disk5s1"], with: Data())
+        let sut = makeSUT(listing: FakeDriveListing(home: home, externals: [.stub(id: "disk5s1", mountPoint: nil)]), runner: runner,
+                          opener: FakeOpener(image: nil))
+        await sut.refresh()
+        let drive = sut.selectedDrive!
+        let first = Task { await sut.mount(drive) }
+        await runner.gate.waitUntilHit()
+        XCTAssertEqual(sut.activity(for: drive), .remounting)
+        await sut.mount(drive)                                  // a second click while macOS is still mounting
+        await sut.enableWriting(drive)                          // …or Enable Writing
+        runner.gate.open()
+        await first.value
+        XCTAssertEqual(runner.inner.calls.map(\.1), [["mount", "/dev/disk5s1"]], "nothing else ran meanwhile")
+        XCTAssertEqual(sut.activity(for: drive), .idle)
     }
 
     func test_copyFromNTFSPasteOntoTheMac() async throws {
