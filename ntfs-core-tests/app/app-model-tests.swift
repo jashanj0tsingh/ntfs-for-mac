@@ -190,6 +190,44 @@ final class AppModelTests: XCTestCase {
         XCTAssertFalse(sut.isWriting(.stub(id: "disk5s1")))
     }
 
+    func test_listingFailureKeepsWriteSessionsAndDrives() async throws {
+        let listing = FakeDriveListing(home: home, externals: [.stub(id: "disk5s1")])
+        let sut = makeSUT(listing: listing, image: try NTFSImage.make(in: self))
+        await sut.refresh()
+        await sut.enableWriting(sut.selectedDrive!)
+        listing.externals = nil                          // diskutil hiccup
+        await sut.refresh()
+        XCTAssertNotNil(sut.errorMessage)
+        XCTAssertEqual(sut.drives.map(\.id), [Drive.macID, "disk5s1"])
+        XCTAssertTrue(sut.isWriting(.stub(id: "disk5s1")))
+    }
+
+    func test_driveMissingFromListingButStillAttachedKeepsItsSession() async throws {
+        let listing = FakeDriveListing(home: home, externals: [.stub(id: "disk5s1")])
+        let sut = makeSUT(listing: listing, image: try NTFSImage.make(in: self))
+        await sut.refresh()
+        await sut.enableWriting(sut.selectedDrive!)
+        listing.externals = []                           // `diskutil info` failed for this one drive
+        listing.attachedDevices = ["/dev/disk5s1"]
+        await sut.refresh()
+        XCTAssertEqual(sut.drives.map(\.id), [Drive.macID, "disk5s1"])
+        XCTAssertTrue(sut.isWriting(.stub(id: "disk5s1")))
+    }
+
+    func test_unpluggingMidCopyCancelsTheCopy() async throws {
+        let listing = FakeDriveListing(home: home, externals: [.stub(id: "disk5s1")])
+        let sut = makeSUT(listing: listing, image: try NTFSImage.make(in: self))
+        await sut.refresh()
+        let drive = sut.selectedDrive!
+        await sut.enableWriting(drive)
+        let job = sut.startTransfer(sources: [], from: LocalFileStore(), into: "/", on: sut.browser(for: drive)!.store, title: "t")
+        job.markRunningForTesting()
+        listing.externals = []
+        await sut.refresh()
+        XCTAssertFalse(sut.isWriting(drive))
+        XCTAssertTrue(job.progress.isCancelled)
+    }
+
     func test_failedTransfersStayVisibleUntilDismissed() async throws {
         let sut = makeSUT(externals: [])
         await sut.refresh()
@@ -233,7 +271,10 @@ final class AppModelTests: XCTestCase {
 final class FakeDriveListing: DriveListing, @unchecked Sendable {
     let home: URL
     var externals: [Drive]?
+    var attachedDevices: Set<String> = []
     init(home: URL, externals: [Drive]?) { self.home = home; self.externals = externals }
+
+    func isAttached(_ drive: Drive) -> Bool { drive.deviceNode.map(attachedDevices.contains) ?? false }
 
     func externalDrives() async throws -> [Drive] {
         guard let externals else { throw CommandError.failed(status: 1, message: "diskutil exploded") }

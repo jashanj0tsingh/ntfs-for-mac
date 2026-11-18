@@ -3,6 +3,8 @@ import Foundation
 public protocol DriveListing: Sendable {
     func externalDrives() async throws -> [Drive]
     func macDrive() -> Drive
+    /// True while the drive's device node still exists, even if `diskutil` failed to describe it.
+    func isAttached(_ drive: Drive) -> Bool
 }
 
 /// Discovers external volumes (via `diskutil`) and describes the Mac's own storage.
@@ -29,6 +31,10 @@ public final class DriveService: DriveListing {
             drives.append(drive)
         }
         return drives
+    }
+
+    public func isAttached(_ drive: Drive) -> Bool {
+        drive.deviceNode.map { FileManager.default.fileExists(atPath: $0) } ?? false
     }
 
     public func macDrive() -> Drive {

@@ -89,6 +89,12 @@ final class DriveServiceTests: XCTestCase {
         XCTAssertFalse(mac.needsWriteEnable)
     }
 
+    func test_isAttachedChecksTheDeviceNodeStillExists() {
+        let sut = DriveService(runner: FakeCommandRunner(), probe: FakeProbe())
+        XCTAssertTrue(sut.isAttached(.stub(id: "null")))                 // /dev/null always exists
+        XCTAssertFalse(sut.isAttached(.stub(id: "disk-unplugged-\(UUID())")))
+    }
+
     func test_doesNotLeak() {
         let sut = DriveService(runner: FakeCommandRunner(), probe: FakeProbe())
         trackForMemoryLeaks(sut)

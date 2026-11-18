@@ -52,12 +52,25 @@ public final class AppModel {
     public func refresh() async {
         isRefreshing = true
         defer { isRefreshing = false }
-        var externals: [Drive] = []
-        do { externals = try await driveListing.externalDrives() } catch { errorMessage = error.localizedDescription }
+        var externals: [Drive]
+        do {
+            externals = try await driveListing.externalDrives()
+        } catch {
+            errorMessage = error.localizedDescription
+            externals = Array(drives.dropFirst())         // keep what we knew; never act on a failed listing
+        }
 
-        for id in writingDriveIDs where !externals.contains(where: { $0.id == id }) {
-            sessions.discard(id)          // unplugged mid-session
-            writingDriveIDs.remove(id)
+        // A writing drive missing from the listing is only gone if its device node is gone too
+        // (`diskutil info` can fail for one drive). Dropping a live session would let a second
+        // writer open the same device.
+        for drive in drives where writingDriveIDs.contains(drive.id) && !externals.contains(where: { $0.id == drive.id }) {
+            if driveListing.isAttached(drive) {
+                externals.append(drive)
+            } else {
+                for job in transfers where job.sourceStoreID == drive.id || job.destinationStoreID == drive.id { job.cancel() }
+                sessions.discard(drive.id)    // unplugged mid-session
+                writingDriveIDs.remove(drive.id)
+            }
         }
         drives = [driveListing.macDrive()] + externals
         browsers = browsers.filter { key, _ in drives.contains { key.hasPrefix($0.id + "#") } }
