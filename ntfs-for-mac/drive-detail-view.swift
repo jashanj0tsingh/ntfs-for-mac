@@ -12,23 +12,107 @@ struct DriveDetailView: View {
             DriveHeader(drive: drive)
                 .padding([.horizontal, .top], 16)
                 .padding(.bottom, 10)
-            if let browser = model.browser(for: drive) {
-                BrowserView(drive: drive, browser: browser)
-            } else {
-                ContentUnavailableView {
-                    Label("Not mounted", systemImage: "externaldrive.badge.xmark")
-                } description: {
-                    Text("macOS hasn’t mounted this drive. Enable writing to open it directly.")
-                }
-            }
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)   // header stays put whatever is below
+        .animation(.easeOut(duration: 0.2), value: model.activity(for: drive))
         .navigationTitle(drive.name)
         .navigationSubtitle(subtitle)
     }
 
+    /// Debug builds only: `NTFS_DRIVE_STATE=opening|handingBack|unmounted` shows that state, for snapshots.
+    private var forcedState: DriveActivity? {
+        #if DEBUG
+        switch ProcessInfo.processInfo.environment["NTFS_DRIVE_STATE"] {
+        case "opening": return .openingForWriting
+        case "handingBack": return .handingBack
+        case "unmounted": return .idle
+        default: return nil
+        }
+        #else
+        return nil
+        #endif
+    }
+
+    @ViewBuilder private var content: some View {
+        if forcedState == nil, let browser = model.browser(for: drive) {
+            BrowserView(drive: drive, browser: browser)
+        } else {
+            switch forcedState ?? model.activity(for: drive) {
+            case .openingForWriting:
+                DriveStateView(symbol: "lock.open", title: "Opening “\(drive.name)” for writing…",
+                               message: "Enter your password in the macOS prompt. The drive leaves Finder until you finish writing.",
+                               working: true)
+            case .handingBack:
+                DriveStateView(symbol: "externaldrive.badge.checkmark", title: "Handing “\(drive.name)” back to macOS…",
+                               message: "Your changes are saved. macOS is checking the drive; it reappears in Finder when that’s done.",
+                               working: true)
+            case .idle:
+                DriveStateView(symbol: "externaldrive", title: "Not mounted",
+                               message: "macOS hasn’t mounted “\(drive.name)”.", working: false) {
+                    HStack(spacing: 10) {
+                        Button("Mount") { Task { await model.mount(drive) } }
+                            .buttonStyle(.glass)
+                        if drive.fileSystem == .ntfs {
+                            Button("Enable Writing") { Task { await model.enableWriting(drive) } }
+                                .buttonStyle(.glassProminent)
+                        }
+                    }
+                    .controlSize(.large)
+                }
+            }
+        }
+    }
+
     private var subtitle: String {
         if drive.kind == .mac { return "Home folder" }
-        return model.isWriting(drive) || drive.isWritable ? "Read & Write" : "Read-only"
+        switch model.activity(for: drive) {
+        case .openingForWriting: return "Opening for writing…"
+        case .handingBack: return "Handing back to macOS…"
+        case .idle: return model.isWriting(drive) || drive.isWritable ? "Read & Write" : "Read-only"
+        }
+    }
+}
+
+/// Fills the space under the header while the drive has no folder list to show.
+private struct DriveStateView<Actions: View>: View {
+    @Environment(\.palette) private var palette
+    let symbol: String
+    let title: String
+    let message: String
+    let working: Bool
+    @ViewBuilder var actions: Actions
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Image(systemName: symbol)
+                .font(.system(size: 34, weight: .light))
+                .foregroundStyle(palette.accent.color)
+                .symbolEffect(.pulse, isActive: working)
+            Text(title)
+                .font(.title3.weight(.semibold))
+                .fontDesign(.rounded)
+                .multilineTextAlignment(.center)
+            Text(message)
+                .font(.callout)
+                .foregroundStyle(palette.secondaryText.color)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 380)
+            if working {
+                ScanningBar(height: 4).frame(width: 180).padding(.top, 4)
+            }
+            actions.padding(.top, 4)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .transition(.opacity)
+    }
+}
+
+extension DriveStateView where Actions == EmptyView {
+    init(symbol: String, title: String, message: String, working: Bool) {
+        self.init(symbol: symbol, title: title, message: message, working: working) { EmptyView() }
     }
 }
 
@@ -38,8 +122,6 @@ private struct DriveHeader: View {
     let drive: Drive
 
     private var info: NTFSVolumeInfo? { model.volumeInfo(for: drive) }
-    private var total: Int64 { info?.totalBytes ?? drive.totalBytes }
-    private var free: Int64 { info?.freeBytes ?? drive.freeBytes }
 
     var body: some View {
         Card {
@@ -62,13 +144,13 @@ private struct DriveHeader: View {
                 Spacer()
                 actions
             }
-            if total > 0 && (drive.isMounted || info != nil) {
+            if let usage = model.usage(for: drive) {
                 VStack(alignment: .leading, spacing: 6) {
-                    CapacityBar(used: Double(max(0, total - free)) / Double(total), height: 8)
+                    CapacityBar(used: usage.fraction, height: 8)
                     HStack {
-                        Text("\(Fmt.bytes(max(0, total - free))) used of \(Fmt.bytes(total))")
+                        Text("\(Fmt.bytes(usage.used)) used of \(Fmt.bytes(usage.total))")
                         Spacer()
-                        Text("\(Fmt.bytes(free)) free")
+                        Text("\(Fmt.bytes(usage.free)) free")
                     }
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(palette.secondaryText.color)
@@ -106,7 +188,7 @@ private struct DriveHeader: View {
                     .help("Eject")
             }
             .controlSize(.large)
-            .disabled(model.busyMessage != nil)
+            .disabled(model.activity(for: drive) != .idle)
         }
     }
 }
