@@ -57,15 +57,18 @@ public final class AppModel {
     @ObservationIgnored public let previews: PreviewStager
     @ObservationIgnored private let log: TransferLogging
     @ObservationIgnored private let logInterval: TimeInterval
+    @ObservationIgnored private let liveRefreshInterval: Duration
     @ObservationIgnored private var browsers: [String: BrowserModel] = [:]
     @ObservationIgnored private var clipboard: (store: FileStore, paths: [String], changeCount: Int)?
 
-    /// `logInterval`: seconds between heartbeat lines while a copy runs.
+    /// `logInterval`: seconds between heartbeat lines while a copy runs. `liveRefreshInterval`: how often a folder
+    /// being copied into is re-listed, so new items appear while the copy runs.
     public init(drives: DriveListing = DriveService(), sessions: WriteSessionManager = WriteSessionManager(),
                 pasteboard: PasteboardClient = SystemPasteboard(), previews: PreviewStager = PreviewStager(),
-                log: TransferLogging = SystemTransferLog(), logInterval: TimeInterval = 5) {
+                log: TransferLogging = SystemTransferLog(), logInterval: TimeInterval = 5,
+                liveRefreshInterval: Duration = .seconds(2)) {
         self.driveListing = drives; self.sessions = sessions; self.pasteboard = pasteboard; self.previews = previews
-        self.log = log; self.logInterval = logInterval
+        self.log = log; self.logInterval = logInterval; self.liveRefreshInterval = liveRefreshInterval
     }
 
     public var selectedDrive: Drive? { drives.first { $0.id == selectedDriveID } }
@@ -298,14 +301,22 @@ public final class AppModel {
                 return error
             }
         }
+        let interval = liveRefreshInterval
         job.task = Task { [weak self] in
+            // Re-list the destination while the copy runs, so new items show up as they land.
+            let liveRefresh = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: interval)
+                    guard !Task.isCancelled, let self else { return }
+                    await self.reloadBrowsers(on: destination, under: directory)
+                }
+            }
             let failure = await work.value
+            liveRefresh.cancel()
             job.isActive = false
             guard let self else { return }
             if failure == nil || progress.snapshot.state == .cancelled { self.dismiss(job) }
-            for browser in self.browsers.values where browser.store === destination && browser.currentPath == directory {
-                await browser.reload()
-            }
+            await self.reloadBrowsers(on: destination, under: directory)
         }
         return job
     }
@@ -319,6 +330,15 @@ public final class AppModel {
             guard let mount = drive.mountPoint else { return false }
             return urls.contains { Breadcrumbs.isInside($0, root: mount) }
         }.map(\.id))
+    }
+
+    /// Browsers showing the copy's destination folder or anything inside it.
+    private func reloadBrowsers(on store: FileStore, under directory: String) async {
+        let root = URL(fileURLWithPath: directory)
+        for browser in browsers.values where browser.store === store
+            && Breadcrumbs.isInside(URL(fileURLWithPath: browser.currentPath), root: root) {
+            await browser.reload()
+        }
     }
 
     public func dismiss(_ job: TransferJob) {

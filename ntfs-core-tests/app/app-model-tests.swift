@@ -401,6 +401,32 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(ids.count, 1, "every line tagged with the same job id")
     }
 
+    func test_theDestinationFolderShowsNewItemsWhileTheCopyIsStillRunning() async throws {
+        let root = try makeTemporaryDirectory().appendingPathComponent("Root")
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Slow"), withIntermediateDirectories: true)
+        try randomData(10_000).write(to: root.appendingPathComponent("first.bin"))
+        let source = GatedStore(gating: root.appendingPathComponent("Slow").path)      // the copy stalls here
+        let sut = AppModel(drives: FakeDriveListing(home: home, externals: []),
+                           sessions: WriteSessionManager(runner: FakeCommandRunner(), opener: FakeOpener(image: nil)),
+                           pasteboard: SystemPasteboard(board),
+                           previews: PreviewStager(cacheDirectory: home.appendingPathComponent(".previews")),
+                           log: RecordingTransferLog(), liveRefreshInterval: .milliseconds(50))
+        await sut.refresh()
+        let mac = try XCTUnwrap(sut.browser(for: sut.drives[0]))
+        await mac.reload()
+        XCTAssertFalse(mac.items.contains { $0.name == "Root" })
+
+        let job = sut.startTransfer(sources: [root.path], from: source, into: mac.currentPath, on: mac.store, title: "t")
+        await source.waitUntilGateIsHit()
+        let deadline = Date().addingTimeInterval(3)
+        while !mac.items.contains(where: { $0.name == "Root" }) && Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+
+        XCTAssertTrue(job.isActive, "copy still running")
+        XCTAssertTrue(mac.items.contains { $0.name == "Root" }, "new folder visible before the copy finishes")
+        source.openGate()
+        await job.finished()
+    }
+
     func test_failedTransfersStayVisibleUntilDismissed() async throws {
         let sut = makeSUT(externals: [])
         await sut.refresh()
