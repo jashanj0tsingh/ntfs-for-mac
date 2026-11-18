@@ -346,9 +346,11 @@ final class AppModelInspectorTests: XCTestCase {
         }
         let folderPath = home.appendingPathComponent("D").path
         let store = GatedStore(gating: folderPath)
+        let board = NSPasteboard(name: .init("sizer-\(UUID())"))
+        defer { board.releaseGlobally() }
         let sut = AppModel(drives: FakeDriveListing(home: home, externals: []),
                            sessions: WriteSessionManager(runner: FakeCommandRunner(), opener: FakeOpener(image: nil)),
-                           pasteboard: SystemPasteboard(NSPasteboard(name: .init("sizer-\(UUID())"))),
+                           pasteboard: SystemPasteboard(board),
                            previews: PreviewStager(cacheDirectory: home.appendingPathComponent(".p")))
         let browser = BrowserModel(store: store, rootPath: home.path, rootName: "Home")
         let folder = FileItem(path: folderPath, name: "D", isDirectory: true, isSymlink: false, isHidden: false, size: nil, modified: nil)
