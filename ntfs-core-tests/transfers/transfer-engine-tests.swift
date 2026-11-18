@@ -169,7 +169,7 @@ final class TransferEngineTests: XCTestCase {
         let done = expectation(description: "copy finished")
         nonisolated(unsafe) var failure: Error?
         DispatchQueue.global().async {
-            do { try TransferEngine(chunkSize: 65_536, depth: 3).run(sources: [root.path], from: source, into: out.path,
+            do { try TransferEngine(chunkSize: 65_536, depth: 3, countsAhead: false).run(sources: [root.path], from: source, into: out.path,
                                                                      on: LocalFileStore(), policy: .keepBoth, progress: progress) }
             catch { failure = error }
             done.fulfill()

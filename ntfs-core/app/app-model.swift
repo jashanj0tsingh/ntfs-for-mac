@@ -373,7 +373,7 @@ public final class AppModel {
 
     /// Leaves `item` (and everything inside it) out of the running copy.
     public func skip(_ item: FileItem, in browser: BrowserModel) {
-        copyAhead(of: item, in: browser)?.progress.skip(item.path)
+        copyAhead(of: item, in: browser)?.progress.skip(item.path, size: item.isDirectory ? nil : item.size ?? 0)
     }
 
     public func dismiss(_ job: TransferJob) {

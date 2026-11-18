@@ -54,7 +54,8 @@ public enum TransferPlanner {
     /// it's emitted; returning true leaves it, and everything inside it, out (a skipped folder isn't even listed).
     public static func walk(sources: [String], from source: FileStore, into directory: String, on destination: FileStore,
                             policy: ConflictPolicy, isCancelled: () -> Bool = { false }, skip: (String) -> Bool = { _ in false },
-                            skipped: (String) -> Void = { _ in }, emit: (TransferStep) throws -> Void) throws {
+                            skipped: (String) -> Void = { _ in }, resolved: ([FileItem]) -> Void = { _ in },
+                            emit: (TransferStep) throws -> Void) throws {
         var taken = Set(try destination.list(directory, showHidden: true).map(\.name))
         var roots: [(item: FileItem, target: String, relative: String)] = []
         for path in sources {
@@ -74,6 +75,7 @@ public enum TransferPlanner {
             taken.insert(name)
             roots.append((item, destination.join(directory, name), name))
         }
+        resolved(roots.map(\.item))
         for root in roots where !skip(root.item.path) {
             try walk(root.item, source: source, to: root.target, relative: root.relative, destination: destination,
                      isCancelled: isCancelled, skip: skip, skipped: skipped, emit: emit)
@@ -101,6 +103,38 @@ public enum TransferPlanner {
             try emit(fileStep(item, to: target, relative: relative))
         }
     }
+
+    /// Adds up what copying `roots` will write, much faster than the copy can walk it (it only lists folders),
+    /// so the copy can show a total and a time estimate early. Reports to `progress` as it goes and remembers
+    /// each folder's total, so skipping a folder later takes it off. Skipped folders aren't listed; files are
+    /// always counted (a skipped file's size is taken off when it's skipped). Stops quietly, without claiming a
+    /// total, if `shouldStop` turns true or a folder can't be listed.
+    static func count(_ roots: [FileItem], in store: FileStore, progress: TransferProgress, shouldStop: () -> Bool) {
+        func count(_ item: FileItem) throws -> Totals {
+            guard item.isDirectory else {
+                progress.counted(files: 1, bytes: item.size ?? 0)
+                return Totals(files: 1, bytes: item.size ?? 0)
+            }
+            if shouldStop() { throw ProducerStop() }
+            guard !progress.isSkipped(item.path) else { return Totals() }
+            let children = try store.list(item.path, showHidden: true).filter { !isJunk($0) }
+            var total = Totals()
+            for file in children where !file.isDirectory { total.add(1, file.size ?? 0) }
+            progress.counted(files: total.files, bytes: total.bytes)
+            for folder in children where folder.isDirectory {
+                let inside = try count(folder)
+                total.add(inside.files, inside.bytes)
+            }
+            progress.countedFolder(item.path, files: total.files, bytes: total.bytes)
+            return total
+        }
+        do {
+            for root in roots where !isJunk(root) { _ = try count(root) }
+            progress.finishCounting()
+        } catch {}
+    }
+
+    private struct ProducerStop: Error {}
 
     private static func fileStep(_ item: FileItem, to target: String, relative: String) -> TransferStep {
         TransferStep(sourcePath: item.path, destinationPath: target, isDirectory: false, size: item.size ?? 0,

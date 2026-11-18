@@ -14,7 +14,7 @@ final class TransferSkipTests: XCTestCase {
     func test_startedTracksWhatTheCopyHasReached() {
         let progress = TransferProgress()
         XCTAssertFalse(progress.hasStarted("/V/A"))
-        progress.markStarted("/V/A")
+        XCTAssertTrue(progress.reach("/V/A"))
         XCTAssertTrue(progress.hasStarted("/V/A"))
         XCTAssertFalse(progress.hasStarted("/V/A/b"))
     }

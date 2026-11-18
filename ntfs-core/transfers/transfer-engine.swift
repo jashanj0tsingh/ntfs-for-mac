@@ -10,11 +10,16 @@ import Synchronization
 public final class TransferEngine: Sendable {
     public let chunkSize: Int
     public let depth: Int
+    /// Streaming copies also count the source on a second thread, so the total is known early.
+    public let countsAhead: Bool
+
+    /// Name of the thread that counts ahead of a streaming copy.
+    public static let countingThreadName = "io.github.ntfs-for-mac.count-ahead"
 
     /// 8 MiB × 4 keeps both a USB 3 SSD and a spinning disk saturated with ~32 MiB of RAM.
-    public init(chunkSize: Int = 8 << 20, depth: Int = 4) {
+    public init(chunkSize: Int = 8 << 20, depth: Int = 4, countsAhead: Bool = true) {
         precondition(chunkSize > 0 && depth >= 2)
-        self.chunkSize = chunkSize; self.depth = depth
+        self.chunkSize = chunkSize; self.depth = depth; self.countsAhead = countsAhead
     }
 
     /// Copies a plan whose steps are all known up front. Runs synchronously; call it from a background task.
@@ -32,20 +37,19 @@ public final class TransferEngine: Sendable {
 
     /// Scans and copies at the same time: the reader thread walks the source and starts reading the first file as
     /// soon as it's found, so data reaches the destination within moments however large the tree is. Totals grow
-    /// as the scan goes (`TransferProgress.Snapshot.isScanning`). Runs synchronously; call it from a background task.
+    /// as the scan goes (`TransferProgress.Snapshot.isScanning`), and a second thread counts the source ahead of
+    /// the copy so the total is usually known within minutes. Runs synchronously; call it from a background task.
     public func run(sources: [String], from source: FileStore, into directory: String, on destination: FileStore,
                     policy: ConflictPolicy, progress: TransferProgress) throws {
+        let counter = Counter()
+        defer { counter.stopAndWait() }
         try guarded(destination, progress) {
             progress.beginScanning()
-            try execute(source, destination, progress) { emit, isCancelled in
+            try execute(source, destination, progress) { [countsAhead] emit, isCancelled in
                 try TransferPlanner.walk(sources: sources, from: source, into: directory, on: destination, policy: policy,
                                          isCancelled: isCancelled,
-                                         skip: { path in
-                                             guard progress.isSkipped(path) else { return false }
-                                             progress.noteSkipped()
-                                             return true
-                                         }) { step in
-                    progress.markStarted(step.sourcePath)
+                                         skip: { !progress.reach($0) },
+                                         resolved: { roots in if countsAhead { counter.start(roots, in: source, progress: progress) } }) { step in
                     if !step.isDirectory { progress.discovered(bytes: step.size) }
                     try emit(step)
                 }
@@ -161,6 +165,31 @@ public final class TransferEngine: Sendable {
 }
 
 private struct ProducerStopped: Error {}
+
+/// The thread counting ahead of a streaming copy. Stopped and waited for when the copy ends, so it never
+/// touches the source after the copy returns (the drive may be closed right after).
+private final class Counter: @unchecked Sendable {
+    private let stopped = Atomic(false)
+    private let exited = DispatchSemaphore(value: 0)
+    private var thread: Thread?
+
+    func start(_ roots: [FileItem], in source: FileStore, progress: TransferProgress) {
+        let thread = Thread { [self] in
+            TransferPlanner.count(roots, in: source, progress: progress,
+                                  shouldStop: { progress.isCancelled || stopped.load(ordering: .relaxed) })
+            exited.signal()
+        }
+        thread.name = TransferEngine.countingThreadName
+        thread.qualityOfService = .utility
+        self.thread = thread
+        thread.start()
+    }
+
+    func stopAndWait() {
+        stopped.store(true, ordering: .relaxed)
+        if thread != nil { exited.wait() }
+    }
+}
 
 private extension TransferStep {
     var name: String { (destinationPath as NSString).lastPathComponent }

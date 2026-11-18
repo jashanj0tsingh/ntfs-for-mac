@@ -19,6 +19,8 @@ public final class TransferProgress: Sendable {
         public var isScanning = false
         /// Items the user skipped that the copy then left out.
         public var skippedItems = 0
+        /// Time since the copy started, frozen once it ends.
+        public var elapsed: TimeInterval = 0
 
         public var fractionCompleted: Double { totalBytes > 0 ? Double(completedBytes) / Double(totalBytes) : 0 }
     }
@@ -29,7 +31,13 @@ public final class TransferProgress: Sendable {
         var cancelled = false
         var startedAt: TimeInterval?, scanFinishedAt: TimeInterval?, firstByteAt: TimeInterval?, endedAt: TimeInterval?
         var skipList: Set<String> = []
+        /// Size of each skipped file, given when it was skipped (folders' sizes come from the count).
+        var skippedFileSizes: [String: Int64] = [:]
         var reached: Set<String> = []
+        /// What the copy's own walk has found, and what the count running ahead of it has found.
+        var walked = Totals(), counted = Totals()
+        var folderTotals: [String: Totals] = [:]
+        var walkDone = false, countDone = false
         var onChange: (@Sendable (Snapshot) -> Void)?
     }
 
@@ -46,34 +54,81 @@ public final class TransferProgress: Sendable {
         set { inner.withLock { $0.onChange = newValue } }
     }
 
-    public var snapshot: Snapshot { inner.withLock { $0.snapshot } }
+    public var snapshot: Snapshot {
+        let now = clock()
+        return inner.withLock { Self.stamped($0, now) }
+    }
+
+    private static func stamped(_ inner: Inner, _ now: TimeInterval) -> Snapshot {
+        var s = inner.snapshot
+        if let started = inner.startedAt { s.elapsed = (inner.endedAt ?? now) - started }
+        return s
+    }
     public var isCancelled: Bool { inner.withLock { $0.cancelled } }
     public func cancel() { inner.withLock { $0.cancelled = true } }
 
     // MARK: Skipping part of a running copy
 
-    /// Leaves `sourcePath` (and everything inside it) out of the copy, if the copy hasn't reached it yet.
-    public func skip(_ sourcePath: String) { inner.withLock { _ = $0.skipList.insert(sourcePath) } }
+    /// Leaves `sourcePath` (and everything inside it) out of the copy, unless the copy has already reached it.
+    /// `size` is a skipped file's size; a folder's comes from the count. Returns false if it's too late
+    /// or it was already skipped.
+    @discardableResult
+    public func skip(_ sourcePath: String, size: Int64? = nil) -> Bool {
+        var accepted = false
+        update { s, _, inner in
+            guard !inner.reached.contains(sourcePath), !Self.isSkipped(sourcePath, in: inner) else { return }
+            inner.skipList.insert(sourcePath)
+            if let size { inner.skippedFileSizes[sourcePath] = size }
+            s.skippedItems += 1
+            accepted = true
+        }
+        return accepted
+    }
 
     /// True if `sourcePath` or a folder containing it was skipped.
-    public func isSkipped(_ sourcePath: String) -> Bool {
-        inner.withLock { inner in
-            guard !inner.skipList.isEmpty else { return false }
-            var path = Substring(sourcePath)
-            while true {
-                if inner.skipList.contains(String(path)) { return true }
-                guard let slash = path.lastIndex(of: "/"), slash > path.startIndex else { return false }
-                path = path[..<slash]
-            }
+    public func isSkipped(_ sourcePath: String) -> Bool { inner.withLock { Self.isSkipped(sourcePath, in: $0) } }
+
+    private static func isSkipped(_ sourcePath: String, in inner: Inner) -> Bool {
+        guard !inner.skipList.isEmpty else { return false }
+        var path = Substring(sourcePath)
+        while true {
+            if inner.skipList.contains(String(path)) { return true }
+            guard let slash = path.lastIndex(of: "/"), slash > path.startIndex else { return false }
+            path = path[..<slash]
         }
     }
 
     /// True once the copy has reached `sourcePath` (created the folder or started the file).
     public func hasStarted(_ sourcePath: String) -> Bool { inner.withLock { $0.reached.contains(sourcePath) } }
 
-    func markStarted(_ sourcePath: String) { inner.withLock { _ = $0.reached.insert(sourcePath) } }
+    /// The copy is about to take `sourcePath`: returns false if it was skipped, otherwise marks it as reached
+    /// so it can no longer be skipped. One step, so a skip can't slip in between.
+    func reach(_ sourcePath: String) -> Bool {
+        inner.withLock { inner in
+            if Self.isSkipped(sourcePath, in: inner) { return false }
+            inner.reached.insert(sourcePath)
+            return true
+        }
+    }
 
-    func noteSkipped() { update { s, _ in s.skippedItems += 1 } }
+    // MARK: Counting ahead of the copy
+
+    /// The count found `files` more files holding `bytes`.
+    func counted(files: Int, bytes: Int64) { update { _, _, inner in inner.counted.add(files, bytes) } }
+
+    /// Everything the count found inside `folder`, so skipping it later can take it off the total.
+    func countedFolder(_ folder: String, files: Int, bytes: Int64) {
+        inner.withLock { $0.folderTotals[folder] = Totals(files: files, bytes: bytes) }
+    }
+
+    /// The count is complete: the total is known even though the copy is still walking.
+    func finishCounting() {
+        let now = clock()
+        update { _, _, inner in
+            inner.countDone = true
+            if inner.scanFinishedAt == nil { inner.scanFinishedAt = now }
+        }
+    }
 
     /// Timings and totals for the log.
     public var report: TransferReport {
@@ -91,51 +146,95 @@ public final class TransferProgress: Sendable {
 
     func begin(totalBytes: Int64, totalFiles: Int) {
         let now = clock()
-        inner.withLock { $0.startedAt = now; $0.scanFinishedAt = now }
-        update { s, _ in s.state = .running; s.totalBytes = totalBytes; s.totalFiles = totalFiles }
+        update { s, _, inner in
+            inner.startedAt = now; inner.scanFinishedAt = now
+            inner.walked = Totals(files: totalFiles, bytes: totalBytes); inner.walkDone = true
+            s.state = .running
+        }
     }
 
     /// Starts a copy whose totals grow as the source is scanned (`discovered`) until `finishScanning`.
     func beginScanning() {
         let now = clock()
-        inner.withLock { $0.startedAt = now }
-        update { s, _ in s.state = .running; s.isScanning = true }
+        update { s, _, inner in inner.startedAt = now; s.state = .running }
     }
 
-    func discovered(bytes: Int64) { update { s, _ in s.totalBytes += bytes; s.totalFiles += 1 } }
+    func discovered(bytes: Int64) { update { _, _, inner in inner.walked.add(1, bytes) } }
 
+    /// The copy's walk is complete: its own count is exact.
     func finishScanning() {
         let now = clock()
-        inner.withLock { $0.scanFinishedAt = now }
-        update { s, _ in s.isScanning = false }
+        update { _, _, inner in
+            inner.walkDone = true
+            if inner.scanFinishedAt == nil { inner.scanFinishedAt = now }
+        }
     }
 
-    func startFile(_ name: String) { update { s, _ in s.currentName = name } }
+    func startFile(_ name: String) { update { s, _, _ in s.currentName = name } }
 
     func advance(bytes: Int64) {
         let now = clock()
-        inner.withLock { if $0.firstByteAt == nil { $0.firstByteAt = now } }
-        update { s, meter in
+        update { s, meter, inner in
+            if inner.firstByteAt == nil { inner.firstByteAt = now }
             s.completedBytes += bytes
             meter.record(totalBytes: s.completedBytes, at: now)
             s.bytesPerSecond = meter.bytesPerSecond
-            s.secondsRemaining = s.isScanning ? nil : meter.secondsRemaining(forBytes: s.totalBytes - s.completedBytes)
         }
     }
 
-    func finishFile() { update { s, _ in s.completedFiles += 1 } }
+    func finishFile() { update { s, _, _ in s.completedFiles += 1 } }
 
     func end(_ state: State) {
         let now = clock()
-        inner.withLock { $0.endedAt = now }
-        update { s, _ in s.state = state; s.secondsRemaining = nil }
+        update { s, _, inner in inner.endedAt = now; s.state = state }
     }
 
-    private func update(_ body: (inout Snapshot, inout ThroughputMeter) -> Void) {
+    /// Applies a change, then works out the totals and time estimate again.
+    private func update(_ body: (inout Snapshot, inout ThroughputMeter, inout Inner) -> Void) {
+        let now = clock()
         let (snapshot, callback) = inner.withLock { inner -> (Snapshot, (@Sendable (Snapshot) -> Void)?) in
-            body(&inner.snapshot, &inner.meter)
-            return (inner.snapshot, inner.onChange)
+            var s = inner.snapshot, meter = inner.meter
+            body(&s, &meter, &inner)
+            inner.meter = meter
+            Self.settleTotals(&s, inner)
+            inner.snapshot = s
+            return (Self.stamped(inner, now), inner.onChange)
         }
         callback?(snapshot)   // outside the lock so the callback may call cancel()
     }
+
+    /// The walk's own count once it's complete (exact); else the finished count ahead, less what was skipped since;
+    /// else whichever has found more so far, still growing.
+    private static func settleTotals(_ s: inout Snapshot, _ inner: Inner) {
+        let totals: Totals
+        if inner.walkDone {
+            totals = inner.walked
+        } else if inner.countDone {
+            var t = inner.counted
+            for path in inner.skipList where !hasSkippedAncestor(path, inner) {
+                if let size = inner.skippedFileSizes[path] { t.add(-1, -size) }
+                else if let folder = inner.folderTotals[path] { t.add(-folder.files, -folder.bytes) }
+            }
+            totals = t
+        } else {
+            totals = Totals(files: max(inner.walked.files, inner.counted.files), bytes: max(inner.walked.bytes, inner.counted.bytes))
+        }
+        s.totalFiles = max(totals.files, 0)
+        s.totalBytes = max(totals.bytes, 0)
+        s.isScanning = s.state == .running && !inner.walkDone && !inner.countDone
+        s.secondsRemaining = s.state == .running && !s.isScanning
+            ? inner.meter.secondsRemaining(forBytes: max(s.totalBytes - s.completedBytes, 0)) : nil
+    }
+
+    private static func hasSkippedAncestor(_ path: String, _ inner: Inner) -> Bool {
+        guard let slash = path.lastIndex(of: "/"), slash > path.startIndex else { return false }
+        return isSkipped(String(path[..<slash]), in: inner)
+    }
+}
+
+/// Files and bytes found by a scan.
+struct Totals: Equatable, Sendable {
+    var files = 0
+    var bytes: Int64 = 0
+    mutating func add(_ files: Int, _ bytes: Int64) { self.files += files; self.bytes += bytes }
 }
