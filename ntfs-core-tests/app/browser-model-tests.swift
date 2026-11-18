@@ -132,7 +132,50 @@ final class BrowserModelTests: XCTestCase {
         trackForMemoryLeaks(sut)
     }
 
+    func test_slowListingOfAFolderYouLeftDoesNotReplaceTheCurrentOne() async throws {
+        let store = GatedStore(gating: root.path)                  // listing the root hangs until released
+        let sut = BrowserModel(store: store, rootPath: root.path, rootName: "Stub")
+        let slowRootListing = Task { await sut.reload() }
+        await store.waitUntilGateIsHit()
+
+        let photos = root.appendingPathComponent("Photos").path
+        await sut.navigate(to: photos)                              // fast, finishes first
+        store.openGate()
+        await slowRootListing.value                                 // the stale root listing lands last
+
+        XCTAssertEqual(sut.currentPath, photos)
+        XCTAssertEqual(sut.visibleItems.map(\.name), ["2024"])
+        XCTAssertFalse(sut.isLoading)
+    }
+
     private func makeSUT() -> BrowserModel {
         BrowserModel(store: LocalFileStore(), rootPath: root.path, rootName: "Stub")
     }
+}
+
+/// Local store whose listing of one folder blocks until the test opens the gate.
+private final class GatedStore: FileStore, @unchecked Sendable {
+    private let local = LocalFileStore()
+    private let gated: String
+    private let hit = DispatchSemaphore(value: 0)
+    private let gate = DispatchSemaphore(value: 0)
+    init(gating path: String) { gated = path }
+
+    func waitUntilGateIsHit() async {
+        await withCheckedContinuation { done in DispatchQueue.global().async { [hit] in hit.wait(); done.resume() } }
+    }
+    func openGate() { gate.signal() }
+
+    var id: String { local.id }
+    var isWritable: Bool { local.isWritable }
+    func list(_ path: String, showHidden: Bool) throws -> [FileItem] {
+        if path == gated { hit.signal(); gate.wait() }
+        return try local.list(path, showHidden: showHidden)
+    }
+    func item(at path: String) throws -> FileItem { try local.item(at: path) }
+    func exists(_ path: String) -> Bool { local.exists(path) }
+    func createDirectory(_ path: String) throws { try local.createDirectory(path) }
+    func remove(_ path: String) throws { try local.remove(path) }
+    func openForReading(_ path: String) throws -> ByteReader { try local.openForReading(path) }
+    func createForWriting(_ path: String, size: Int64) throws -> ByteWriter { try local.createForWriting(path, size: size) }
 }

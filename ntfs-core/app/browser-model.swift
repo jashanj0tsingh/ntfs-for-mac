@@ -15,6 +15,7 @@ public final class BrowserModel {
     public var sort = FileSort()
     public var filter = ""
     public var showHidden = false
+    @ObservationIgnored private var loadGeneration = 0
     private var history: NavigationHistory
 
     public init(store: FileStore, rootPath: String, rootName: String) {
@@ -41,15 +42,22 @@ public final class BrowserModel {
 
     // MARK: Loading & navigation
 
+    /// Lists the current folder. Only the latest request applies its result: a slow listing of a
+    /// folder the user has already left must never replace what's on screen.
     public func reload() async {
+        loadGeneration += 1
+        let generation = loadGeneration
         isLoading = true
-        defer { isLoading = false }
         let (store, path, hidden) = (store, currentPath, showHidden)
-        do {
-            items = try await Task.detached(priority: .userInitiated) { try store.list(path, showHidden: hidden) }.value
+        let result = await Task.detached(priority: .userInitiated) { Result { try store.list(path, showHidden: hidden) } }.value
+        guard generation == loadGeneration else { return }
+        isLoading = false
+        switch result {
+        case .success(let listed):
+            items = listed
             errorMessage = nil
             selection.formIntersection(items.map(\.id))
-        } catch {
+        case .failure(let error):
             items = []
             errorMessage = error.localizedDescription
         }
