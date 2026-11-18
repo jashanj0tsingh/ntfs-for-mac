@@ -14,6 +14,31 @@ enum Fmt {
     static let date: Date.FormatStyle = .dateTime.day().month(.abbreviated).year().hour().minute()
 }
 
+/// Bar for work whose total isn't known yet: a short gradient segment slides across, so it's clearly alive.
+struct ScanningBar: View {
+    var height: CGFloat = 6
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        TimelineView(.animation) { context in
+            let phase = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.6) / 1.6
+            GeometryReader { geo in
+                let segment = geo.size.width * 0.3
+                ZStack(alignment: .leading) {
+                    Capsule().fill(palette.separator.color)
+                    Capsule()
+                        .fill(LinearGradient(colors: [palette.accent.color, palette.accentSecondary.color], startPoint: .leading, endPoint: .trailing))
+                        .frame(width: segment)
+                        .offset(x: (geo.size.width + segment) * phase - segment)
+                }
+                .clipShape(Capsule())
+            }
+        }
+        .frame(height: height)
+        .accessibilityLabel("Scanning")
+    }
+}
+
 /// Thin used/free bar with the theme's violet→pink gradient.
 struct CapacityBar: View {
     var used: Double
