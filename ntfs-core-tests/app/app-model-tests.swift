@@ -278,6 +278,27 @@ final class AppModelTests: XCTestCase {
         XCTAssertTrue(job.progress.isCancelled)
     }
 
+    func test_cancellingWhilePreparingStopsTheWalkPromptly() async throws {
+        for sub in ["D/a", "D/b"] {
+            try FileManager.default.createDirectory(at: home.appendingPathComponent(sub), withIntermediateDirectories: true)
+        }
+        let folder = home.appendingPathComponent("D").path
+        let source = GatedStore(gating: folder)                   // listing D hangs: a slow scan
+        let out = try makeTemporaryDirectory()
+        let sut = makeSUT(externals: [])
+        let job = sut.startTransfer(sources: [folder], from: source, into: out.path, on: LocalFileStore(), title: "t")
+        await source.waitUntilGateIsHit()
+
+        job.cancel()
+        source.openGate()
+        await job.finished()
+
+        XCTAssertEqual(job.progress.snapshot.state, .cancelled)
+        XCTAssertEqual(source.listed, [folder], "stopped before scanning D/a and D/b")
+        XCTAssertTrue(sut.transfersHaveStopped)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: out.path), [], "nothing written")
+    }
+
     func test_failedTransfersStayVisibleUntilDismissed() async throws {
         let sut = makeSUT(externals: [])
         await sut.refresh()

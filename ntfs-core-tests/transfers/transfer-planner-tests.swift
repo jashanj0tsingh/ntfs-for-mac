@@ -82,6 +82,16 @@ final class TransferPlannerTests: XCTestCase {
         }
     }
 
+    func test_stopsWalkingAsSoonAsCancelled() {
+        var checks = 0
+        XCTAssertThrowsError(try TransferPlanner.plan(
+            sources: [source.appendingPathComponent("Photos").path], from: store, into: destination.path, on: store,
+            policy: .keepBoth, isCancelled: { checks += 1; return checks > 1 })) {
+            XCTAssertEqual($0 as? TransferError, .cancelled)
+        }
+        XCTAssertEqual(checks, 2, "checked before each folder; stopped before Photos/Nested")
+    }
+
     func test_missingSourceThrows() {
         XCTAssertThrowsError(try plan(["ghost"]))
     }

@@ -36,8 +36,9 @@ public struct TransferPlan: Equatable, Sendable {
 public enum TransferPlanner {
     private static let junk: Set<String> = [".DS_Store", ".Spotlight-V100", ".fseventsd", ".Trashes", ".TemporaryItems"]
 
+    /// `isCancelled` is checked before each folder is listed, so a long scan stops promptly.
     public static func plan(sources: [String], from source: FileStore, into directory: String, on destination: FileStore,
-                            policy: ConflictPolicy) throws -> TransferPlan {
+                            policy: ConflictPolicy, isCancelled: () -> Bool = { false }) throws -> TransferPlan {
         var plan = TransferPlan()
         var taken = Set(try destination.list(directory, showHidden: true).map(\.name))
 
@@ -56,20 +57,24 @@ public enum TransferPlanner {
             default: name = item.name
             }
             taken.insert(name)
-            try walk(item, source: source, to: destination.join(directory, name), destination: destination, into: &plan)
+            try walk(item, source: source, to: destination.join(directory, name), destination: destination,
+                     isCancelled: isCancelled, into: &plan)
         }
         return plan
     }
 
-    private static func walk(_ item: FileItem, source: FileStore, to target: String, destination: FileStore, into plan: inout TransferPlan) throws {
+    private static func walk(_ item: FileItem, source: FileStore, to target: String, destination: FileStore,
+                             isCancelled: () -> Bool, into plan: inout TransferPlan) throws {
         if item.isDirectory {
+            if isCancelled() { throw TransferError.cancelled }
             plan.steps.append(TransferStep(sourcePath: item.path, destinationPath: target, isDirectory: true, size: 0, modified: item.modified))
             let children = try source.list(item.path, showHidden: true)
             for child in children where !isJunk(child) && !child.isDirectory {
                 plan.steps.append(fileStep(child, to: destination.join(target, child.name)))
             }
             for child in children where !isJunk(child) && child.isDirectory {
-                try walk(child, source: source, to: destination.join(target, child.name), destination: destination, into: &plan)
+                try walk(child, source: source, to: destination.join(target, child.name), destination: destination,
+                         isCancelled: isCancelled, into: &plan)
             }
             plan.skipped += children.filter(isJunk).map(\.path)
         } else {
