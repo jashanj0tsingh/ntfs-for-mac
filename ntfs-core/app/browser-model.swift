@@ -15,7 +15,11 @@ public final class BrowserModel {
     public var sort = FileSort()
     public var filter = ""
     public var showHidden = false
+    /// Goes up every time the folder is reloaded, so views showing other folders (columns) reload too.
+    public private(set) var revision = 0
     @ObservationIgnored private var loadGeneration = 0
+    @ObservationIgnored private var anchor: String?
+    @ObservationIgnored private var listings: [String: [FileItem]] = [:]
     private var history: NavigationHistory
 
     public init(store: FileStore, rootPath: String, rootName: String) {
@@ -55,6 +59,8 @@ public final class BrowserModel {
         switch result {
         case .success(let listed):
             items = listed
+            listings = [:]
+            revision += 1
             errorMessage = nil
             selection.formIntersection(items.map(\.id))
         case .failure(let error):
@@ -92,6 +98,48 @@ public final class BrowserModel {
     public func goForward() async {
         guard history.goForward() != nil else { return }
         await reload()
+    }
+
+    // MARK: Clicking (icon and column views)
+
+    /// A click on `item`: selects just it, or with ⌘ (`toggling`) adds or removes it, or with ⇧ (`extending`)
+    /// selects the run from the last click to it.
+    public func click(_ item: FileItem, toggling: Bool = false, extending: Bool = false) {
+        let order = visibleItems.map(\.id)
+        if extending, let anchor, let from = order.firstIndex(of: anchor), let to = order.firstIndex(of: item.id) {
+            selection = Set(order[min(from, to)...max(from, to)])
+            return
+        }
+        if toggling {
+            if selection.remove(item.id) == nil { selection.insert(item.id) }
+        } else {
+            selection = [item.id]
+        }
+        anchor = item.id
+    }
+
+    /// Folders shown as columns: from the root down to the current folder, plus the selected folder's contents
+    /// when exactly one folder is selected.
+    public var columnPaths: [String] {
+        var paths = breadcrumbs.map(\.url.path)
+        if selection.count == 1, let selected = selectedItems.first, selected.isDirectory { paths.append(selected.path) }
+        return paths
+    }
+
+    /// Another folder's contents, listed and sorted like the current one (kept until the next reload).
+    public func listing(of path: String) async -> [FileItem] {
+        if path == currentPath { return visibleItems }
+        if let cached = listings[path] { return cached.sorted(by: sort) }
+        let (store, hidden) = (store, showHidden)
+        let listed = (try? await Task.detached(priority: .userInitiated) { try store.list(path, showHidden: hidden) }.value) ?? []
+        listings[path] = listed
+        return listed.sorted(by: sort)
+    }
+
+    /// A click on `item` in the column showing `folder`: that folder becomes the current one, with `item` selected.
+    public func choose(_ item: FileItem, in folder: String) async {
+        if folder != currentPath { await navigate(to: folder) }
+        click(item)
     }
 
     // MARK: Folder operations

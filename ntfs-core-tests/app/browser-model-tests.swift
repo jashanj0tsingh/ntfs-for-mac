@@ -148,6 +148,76 @@ final class BrowserModelTests: XCTestCase {
         XCTAssertFalse(sut.isLoading)
     }
 
+    // MARK: Icons and columns
+
+    func test_clickSelectsCommandClickTogglesShiftClickExtends() async throws {
+        let sut = makeSUT()
+        await sut.reload()
+        let items = sut.visibleItems                                    // Photos, a.txt, b.txt
+        sut.click(items[0])
+        XCTAssertEqual(sut.selection, [items[0].id])
+        sut.click(items[2], extending: true)
+        XCTAssertEqual(sut.selection, Set(items.map(\.id)), "shift-click selects the run from the last click")
+        sut.click(items[1], toggling: true)
+        XCTAssertEqual(sut.selection, [items[0].id, items[2].id])
+        sut.click(items[1])
+        XCTAssertEqual(sut.selection, [items[1].id])
+        sut.click(items[0], extending: true)
+        XCTAssertEqual(sut.selection, [items[0].id, items[1].id])
+    }
+
+    func test_columnsRunFromTheRootToTheCurrentFolderPlusASelectedFolder() async throws {
+        let sut = makeSUT()
+        await sut.reload()
+        XCTAssertEqual(sut.columnPaths, [root.path])
+
+        let photos = try XCTUnwrap(sut.visibleItems.first { $0.name == "Photos" })
+        sut.click(photos)
+        XCTAssertEqual(sut.columnPaths, [root.path, photos.path], "a selected folder shows its contents next to it")
+        sut.click(try XCTUnwrap(sut.visibleItems.first { $0.name == "a.txt" }), toggling: true)
+        XCTAssertEqual(sut.columnPaths, [root.path], "only for a single folder")
+
+        await sut.open(photos)
+        XCTAssertEqual(sut.columnPaths, [root.path, photos.path])
+    }
+
+    func test_choosingInAnotherColumnMovesThereAndSelects() async throws {
+        let sut = makeSUT()
+        await sut.reload()
+        let photos = try XCTUnwrap(sut.visibleItems.first { $0.name == "Photos" })
+        sut.click(photos)
+        let photosListing = await sut.listing(of: photos.path)
+        let year = try XCTUnwrap(photosListing.first)
+
+        await sut.choose(year, in: photos.path)                          // click in the column to the right
+        XCTAssertEqual(sut.currentPath, photos.path)
+        XCTAssertEqual(sut.selection, [year.id])
+        XCTAssertEqual(sut.columnPaths, [root.path, photos.path, year.path])
+
+        let rootListing = await sut.listing(of: root.path)
+        let a = try XCTUnwrap(rootListing.first { $0.name == "a.txt" })
+        await sut.choose(a, in: root.path)                               // click back in the first column
+        XCTAssertEqual(sut.currentPath, root.path)
+        XCTAssertEqual(sut.selection, [a.id])
+        XCTAssertEqual(sut.columnPaths, [root.path])
+    }
+
+    func test_otherColumnsListLikeTheCurrentFolderAndRefreshWithIt() async throws {
+        let sut = makeSUT()
+        await sut.reload()
+        await sut.open(try XCTUnwrap(sut.visibleItems.first { $0.name == "Photos" }))   // root is now another column
+        var listed = await sut.listing(of: root.path)
+        XCTAssertEqual(listed.map(\.name), ["Photos", "a.txt", "b.txt"], "sorted, hidden files left out")
+        try Data().write(to: root.appendingPathComponent("c.txt"))
+        listed = await sut.listing(of: root.path)
+        XCTAssertEqual(listed.count, 3, "kept until the folder is reloaded")
+        let revision = sut.revision
+        await sut.reload()
+        XCTAssertGreaterThan(sut.revision, revision)
+        listed = await sut.listing(of: root.path)
+        XCTAssertEqual(listed.count, 4)
+    }
+
     private func makeSUT() -> BrowserModel {
         BrowserModel(store: LocalFileStore(), rootPath: root.path, rootName: "Stub")
     }
