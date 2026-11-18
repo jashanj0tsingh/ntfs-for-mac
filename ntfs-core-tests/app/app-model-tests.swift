@@ -299,6 +299,36 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: out.path), [], "nothing written")
     }
 
+    func test_copiesAreLoggedWithMetricsButNoNames() async throws {
+        let tree = try makeTemporaryDirectory().appendingPathComponent("Private Folder")
+        try FileManager.default.createDirectory(at: tree, withIntermediateDirectories: true)
+        try randomData(3_000_000).write(to: tree.appendingPathComponent("secret-name.bin"))
+        let log = RecordingTransferLog()
+        let runner = FakeCommandRunner()
+        runner.respond(["unmount", "/dev/disk5s1"], with: Data())
+        let sut = AppModel(drives: FakeDriveListing(home: home, externals: [.stub(id: "disk5s1")]),
+                           sessions: WriteSessionManager(runner: runner, opener: FakeOpener(image: try NTFSImage.make(in: self))),
+                           pasteboard: SystemPasteboard(board),
+                           previews: PreviewStager(cacheDirectory: home.appendingPathComponent(".previews")),
+                           log: log, logInterval: 0)
+        await sut.refresh()
+        let drive = try XCTUnwrap(sut.selectedDrive)
+        await sut.enableWriting(drive)
+        let ntfs = try XCTUnwrap(sut.browser(for: drive))
+
+        let job = sut.startTransfer(sources: [tree.path], from: LocalFileStore(), into: "/", on: ntfs.store, title: "t")
+        await job.finished()
+
+        let lines = log.lines
+        XCTAssertTrue(lines.first?.hasSuffix("start local → disk5s1 · 1 item") == true, lines.first ?? "no lines")
+        XCTAssertTrue(lines.contains { $0.contains("running") && $0.contains("MB/s") }, "heartbeat while copying")
+        XCTAssertTrue(lines.contains { $0.contains("finished in") && $0.contains("1 files · 3.0 MB") })
+        XCTAssertTrue(lines.contains { $0.contains("disk5s1 I/O:") && $0.contains("writes (") }, "NTFS raw I/O reported")
+        XCTAssertFalse(lines.contains { $0.contains("secret") || $0.contains("Private") }, "no file or folder names")
+        let ids = Set(lines.map { $0.prefix(10) })
+        XCTAssertEqual(ids.count, 1, "every line tagged with the same job id")
+    }
+
     func test_failedTransfersStayVisibleUntilDismissed() async throws {
         let sut = makeSUT(externals: [])
         await sut.refresh()
@@ -337,6 +367,12 @@ final class AppModelTests: XCTestCase {
         try data.withUnsafeBytes { try w.write($0.baseAddress!, count: data.count, at: 0) }
         try w.finish(modified: nil)
     }
+}
+
+final class RecordingTransferLog: TransferLogging, @unchecked Sendable {
+    private let recorder = Recorder<String>()
+    func log(_ line: String) { recorder.append(line) }
+    var lines: [String] { recorder.values }
 }
 
 final class FakeDriveListing: DriveListing, @unchecked Sendable {

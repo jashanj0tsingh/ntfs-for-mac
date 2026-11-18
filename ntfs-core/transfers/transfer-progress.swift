@@ -24,6 +24,7 @@ public final class TransferProgress: Sendable {
         var snapshot = Snapshot()
         var meter = ThroughputMeter()
         var cancelled = false
+        var startedAt: TimeInterval?, scanFinishedAt: TimeInterval?, firstByteAt: TimeInterval?, endedAt: TimeInterval?
         var onChange: (@Sendable (Snapshot) -> Void)?
     }
 
@@ -44,21 +45,46 @@ public final class TransferProgress: Sendable {
     public var isCancelled: Bool { inner.withLock { $0.cancelled } }
     public func cancel() { inner.withLock { $0.cancelled = true } }
 
+    /// Timings and totals for the log.
+    public var report: TransferReport {
+        let now = clock()
+        return inner.withLock { inner in
+            let started = inner.startedAt ?? now, ended = inner.endedAt ?? now
+            let sending = inner.firstByteAt.map { ended - $0 } ?? 0
+            return TransferReport(state: inner.snapshot.state, files: inner.snapshot.completedFiles,
+                                  bytes: inner.snapshot.completedBytes, duration: ended - started,
+                                  scanDuration: inner.scanFinishedAt.map { $0 - started },
+                                  timeToFirstByte: inner.firstByteAt.map { $0 - started },
+                                  averageBytesPerSecond: sending > 0 ? Double(inner.snapshot.completedBytes) / sending : 0)
+        }
+    }
+
     func begin(totalBytes: Int64, totalFiles: Int) {
+        let now = clock()
+        inner.withLock { $0.startedAt = now; $0.scanFinishedAt = now }
         update { s, _ in s.state = .running; s.totalBytes = totalBytes; s.totalFiles = totalFiles }
     }
 
     /// Starts a copy whose totals grow as the source is scanned (`discovered`) until `finishScanning`.
-    func beginScanning() { update { s, _ in s.state = .running; s.isScanning = true } }
+    func beginScanning() {
+        let now = clock()
+        inner.withLock { $0.startedAt = now }
+        update { s, _ in s.state = .running; s.isScanning = true }
+    }
 
     func discovered(bytes: Int64) { update { s, _ in s.totalBytes += bytes; s.totalFiles += 1 } }
 
-    func finishScanning() { update { s, _ in s.isScanning = false } }
+    func finishScanning() {
+        let now = clock()
+        inner.withLock { $0.scanFinishedAt = now }
+        update { s, _ in s.isScanning = false }
+    }
 
     func startFile(_ name: String) { update { s, _ in s.currentName = name } }
 
     func advance(bytes: Int64) {
         let now = clock()
+        inner.withLock { if $0.firstByteAt == nil { $0.firstByteAt = now } }
         update { s, meter in
             s.completedBytes += bytes
             meter.record(totalBytes: s.completedBytes, at: now)
@@ -69,7 +95,11 @@ public final class TransferProgress: Sendable {
 
     func finishFile() { update { s, _ in s.completedFiles += 1 } }
 
-    func end(_ state: State) { update { s, _ in s.state = state; s.secondsRemaining = nil } }
+    func end(_ state: State) {
+        let now = clock()
+        inner.withLock { $0.endedAt = now }
+        update { s, _ in s.state = state; s.secondsRemaining = nil }
+    }
 
     private func update(_ body: (inout Snapshot, inout ThroughputMeter) -> Void) {
         let (snapshot, callback) = inner.withLock { inner -> (Snapshot, (@Sendable (Snapshot) -> Void)?) in

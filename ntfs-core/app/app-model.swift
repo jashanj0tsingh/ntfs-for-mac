@@ -37,12 +37,17 @@ public final class AppModel {
     @ObservationIgnored private let sessions: WriteSessionManager
     @ObservationIgnored private let pasteboard: PasteboardClient
     @ObservationIgnored public let previews: PreviewStager
+    @ObservationIgnored private let log: TransferLogging
+    @ObservationIgnored private let logInterval: TimeInterval
     @ObservationIgnored private var browsers: [String: BrowserModel] = [:]
     @ObservationIgnored private var clipboard: (store: FileStore, paths: [String], changeCount: Int)?
 
+    /// `logInterval`: seconds between heartbeat lines while a copy runs.
     public init(drives: DriveListing = DriveService(), sessions: WriteSessionManager = WriteSessionManager(),
-                pasteboard: PasteboardClient = SystemPasteboard(), previews: PreviewStager = PreviewStager()) {
+                pasteboard: PasteboardClient = SystemPasteboard(), previews: PreviewStager = PreviewStager(),
+                log: TransferLogging = SystemTransferLog(), logInterval: TimeInterval = 5) {
         self.driveListing = drives; self.sessions = sessions; self.pasteboard = pasteboard; self.previews = previews
+        self.log = log; self.logInterval = logInterval
     }
 
     public var selectedDrive: Drive? { drives.first { $0.id == selectedDriveID } }
@@ -230,9 +235,12 @@ public final class AppModel {
                               driveIDs: driveIDs(of: source, paths: sources).union(driveIDs(of: destination, paths: [directory])))
         transfers.append(job)
         let progress = job.progress
+        let metrics = TransferMetricsLog(log: log, interval: logInterval, source: source, destination: destination)
+        metrics.start(items: sources.count, progress: progress)
         // The copy starts right away on its own thread — it must never wait for the main actor
         // (which may be busy, or blocked while AppKit waits to terminate).
         let work = Task.detached(priority: .userInitiated) { () -> Error? in
+            defer { metrics.finish(progress) }
             do {
                 try TransferEngine().run(sources: sources, from: source, into: directory, on: destination,
                                          policy: .keepBoth, progress: progress)
