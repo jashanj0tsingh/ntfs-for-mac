@@ -11,7 +11,10 @@ public enum UniqueName {
         var stem = hasExtension ? ns.deletingPathExtension : name
         let ext = hasExtension ? "." + ns.pathExtension : ""
         var counter = 2
-        if let match = stem.wholeMatch(of: /(.*) (\d+)/), let n = Int(match.2) {
+        // "photo 2" is a copy counter only when "photo" exists too; otherwise the number is part of
+        // the name ("Taxes 2023" must become "Taxes 2023 2", not "Taxes 2024").
+        if let match = stem.wholeMatch(of: /(.*) (\d+)/), let n = Int(match.2),
+           lowered.contains("\(match.1)\(ext)".lowercased()) {
             stem = String(match.1); counter = n + 1
         }
         while lowered.contains("\(stem) \(counter)\(ext)".lowercased()) { counter += 1 }
