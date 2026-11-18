@@ -7,13 +7,13 @@ public final class TransferJob: Identifiable {
     public let id = UUID()
     public let title: String
     public let progress = TransferProgress()
-    let sourceStoreID: String
-    let destinationStoreID: String
+    /// Every drive this copy reads from or writes to.
+    let driveIDs: Set<String>
     public internal(set) var isActive = true
     @ObservationIgnored var task: Task<Void, Never>?
 
-    init(title: String, sourceStoreID: String, destinationStoreID: String) {
-        self.title = title; self.sourceStoreID = sourceStoreID; self.destinationStoreID = destinationStoreID
+    init(title: String, driveIDs: Set<String>) {
+        self.title = title; self.driveIDs = driveIDs
     }
 
     public func cancel() { progress.cancel() }
@@ -67,7 +67,7 @@ public final class AppModel {
             if driveListing.isAttached(drive) {
                 externals.append(drive)
             } else {
-                for job in transfers where job.sourceStoreID == drive.id || job.destinationStoreID == drive.id { job.cancel() }
+                for job in transfers where job.driveIDs.contains(drive.id) { job.cancel() }
                 sessions.discard(drive.id)    // unplugged mid-session
                 writingDriveIDs.remove(drive.id)
             }
@@ -108,6 +108,7 @@ public final class AppModel {
     }
 
     public func enableWriting(_ drive: Drive) async {
+        guard !isBusy(drive) else { return }      // unmounting would pull the drive out from under the copy
         busyMessage = "Opening “\(drive.name)” for writing…"
         defer { busyMessage = nil }
         do {
@@ -172,7 +173,7 @@ public final class AppModel {
     }
 
     private func isBusy(_ drive: Drive) -> Bool {
-        let busy = transfers.contains { $0.isActive && ($0.sourceStoreID == drive.id || $0.destinationStoreID == drive.id) }
+        let busy = transfers.contains { $0.isActive && $0.driveIDs.contains(drive.id) }
         if busy { errorMessage = "“\(drive.name)” is busy copying. Wait for it to finish or cancel the copy." }
         return busy
     }
@@ -221,7 +222,8 @@ public final class AppModel {
 
     @discardableResult
     public func startTransfer(sources: [String], from source: FileStore, into directory: String, on destination: FileStore, title: String) -> TransferJob {
-        let job = TransferJob(title: title, sourceStoreID: source.id, destinationStoreID: destination.id)
+        let job = TransferJob(title: title,
+                              driveIDs: driveIDs(of: source, paths: sources).union(driveIDs(of: destination, paths: [directory])))
         transfers.append(job)
         let progress = job.progress
         // The copy starts right away on its own thread — it must never wait for the main actor
@@ -246,6 +248,17 @@ public final class AppModel {
             }
         }
         return job
+    }
+
+    /// An in-process NTFS store belongs to one drive. Local paths may live on any macOS-mounted drive, so
+    /// match them against mount points (every local store shares the id "local").
+    private func driveIDs(of store: FileStore, paths: [String]) -> Set<String> {
+        guard store is LocalFileStore else { return [store.id] }
+        let urls = paths.map { URL(fileURLWithPath: $0) }
+        return Set(drives.filter { drive in
+            guard let mount = drive.mountPoint else { return false }
+            return urls.contains { Breadcrumbs.isInside($0, root: mount) }
+        }.map(\.id))
     }
 
     public func dismiss(_ job: TransferJob) {

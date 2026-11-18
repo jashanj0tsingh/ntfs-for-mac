@@ -204,6 +204,30 @@ final class AppModelTests: XCTestCase {
         XCTAssertTrue(sut.isWriting(drive))
     }
 
+    func test_enableWritingRefusesWhileCopyingFromTheDrivesMacOSMount() async throws {
+        let mount = try makeTemporaryDirectory()
+        let sut = makeSUT(externals: [.stub(id: "disk5s1", mountPoint: mount)], image: try NTFSImage.make(in: self))
+        await sut.refresh()
+        let drive = sut.selectedDrive!
+        let job = sut.startTransfer(sources: [mount.path + "/photo.jpg"], from: LocalFileStore(), into: home.path,
+                                    on: LocalFileStore(), title: "t")
+        job.markRunningForTesting()
+        await sut.enableWriting(drive)
+        XCTAssertEqual(sut.errorMessage, "“Stub” is busy copying. Wait for it to finish or cancel the copy.")
+        XCTAssertFalse(sut.isWriting(drive))
+    }
+
+    func test_ejectRefusesWhileCopyingOntoAMountedDrive() async throws {
+        let mount = try makeTemporaryDirectory()
+        let sut = makeSUT(externals: [.stub(id: "disk5s1", fileSystem: .exfat, writable: true, mountPoint: mount)])
+        await sut.refresh()
+        let drive = try XCTUnwrap(sut.drives.first { $0.id == "disk5s1" })
+        let job = sut.startTransfer(sources: [], from: LocalFileStore(), into: mount.path + "/Backups", on: LocalFileStore(), title: "t")
+        job.markRunningForTesting()
+        await sut.eject(drive)
+        XCTAssertEqual(sut.errorMessage, "“Stub” is busy copying. Wait for it to finish or cancel the copy.")
+    }
+
     func test_unpluggedDriveSessionIsClosed() async throws {
         let listing = FakeDriveListing(home: home, externals: [.stub(id: "disk5s1")])
         let sut = makeSUT(listing: listing, image: try NTFSImage.make(in: self))
