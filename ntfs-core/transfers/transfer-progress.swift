@@ -16,6 +16,8 @@ public final class TransferProgress: Sendable {
         public var secondsRemaining: TimeInterval?
         /// True while the source is still being scanned: totals are still growing and there's no time estimate.
         public var isScanning = false
+        /// Items the user skipped that the copy then left out.
+        public var skippedItems = 0
 
         public var fractionCompleted: Double { totalBytes > 0 ? Double(completedBytes) / Double(totalBytes) : 0 }
     }
@@ -25,6 +27,8 @@ public final class TransferProgress: Sendable {
         var meter = ThroughputMeter()
         var cancelled = false
         var startedAt: TimeInterval?, scanFinishedAt: TimeInterval?, firstByteAt: TimeInterval?, endedAt: TimeInterval?
+        var skipList: Set<String> = []
+        var reached: Set<String> = []
         var onChange: (@Sendable (Snapshot) -> Void)?
     }
 
@@ -44,6 +48,31 @@ public final class TransferProgress: Sendable {
     public var snapshot: Snapshot { inner.withLock { $0.snapshot } }
     public var isCancelled: Bool { inner.withLock { $0.cancelled } }
     public func cancel() { inner.withLock { $0.cancelled = true } }
+
+    // MARK: Skipping part of a running copy
+
+    /// Leaves `sourcePath` (and everything inside it) out of the copy, if the copy hasn't reached it yet.
+    public func skip(_ sourcePath: String) { inner.withLock { _ = $0.skipList.insert(sourcePath) } }
+
+    /// True if `sourcePath` or a folder containing it was skipped.
+    public func isSkipped(_ sourcePath: String) -> Bool {
+        inner.withLock { inner in
+            guard !inner.skipList.isEmpty else { return false }
+            var path = Substring(sourcePath)
+            while true {
+                if inner.skipList.contains(String(path)) { return true }
+                guard let slash = path.lastIndex(of: "/"), slash > path.startIndex else { return false }
+                path = path[..<slash]
+            }
+        }
+    }
+
+    /// True once the copy has reached `sourcePath` (created the folder or started the file).
+    public func hasStarted(_ sourcePath: String) -> Bool { inner.withLock { $0.reached.contains(sourcePath) } }
+
+    func markStarted(_ sourcePath: String) { inner.withLock { _ = $0.reached.insert(sourcePath) } }
+
+    func noteSkipped() { update { s, _ in s.skippedItems += 1 } }
 
     /// Timings and totals for the log.
     public var report: TransferReport {

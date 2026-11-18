@@ -39,7 +39,13 @@ public final class TransferEngine: Sendable {
             progress.beginScanning()
             try execute(source, destination, progress) { emit, isCancelled in
                 try TransferPlanner.walk(sources: sources, from: source, into: directory, on: destination, policy: policy,
-                                         isCancelled: isCancelled) { step in
+                                         isCancelled: isCancelled,
+                                         skip: { path in
+                                             guard progress.isSkipped(path) else { return false }
+                                             progress.noteSkipped()
+                                             return true
+                                         }) { step in
+                    progress.markStarted(step.sourcePath)
                     if !step.isDirectory { progress.discovered(bytes: step.size) }
                     try emit(step)
                 }

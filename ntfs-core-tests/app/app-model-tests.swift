@@ -477,6 +477,40 @@ final class AppModelTests: XCTestCase {
         await job.finished()
     }
 
+    func test_skipInCurrentCopyIsOfferedOnlyForItemsTheCopyHasNotReached() async throws {
+        let src = home.appendingPathComponent("Src")
+        let a = src.appendingPathComponent("A")
+        for sub in ["Unwanted", "Keep"] {
+            try FileManager.default.createDirectory(at: a.appendingPathComponent(sub), withIntermediateDirectories: true)
+            try randomData(500).write(to: a.appendingPathComponent(sub + "/f.bin"))
+        }
+        try FileManager.default.createDirectory(at: home.appendingPathComponent("Other"), withIntermediateDirectories: true)
+        let out = try makeTemporaryDirectory()
+        let sut = makeSUT(externals: [])
+        await sut.refresh()
+        let mac = try XCTUnwrap(sut.browser(for: sut.drives[0]))      // browsing the source
+        let local = LocalFileStore()
+        let unwanted = try local.item(at: a.path + "/Unwanted"), started = try local.item(at: src.path)
+        let outside = try local.item(at: home.appendingPathComponent("Other").path)
+        XCTAssertFalse(sut.canSkip(unwanted, in: mac), "no copy running")
+
+        let source = GatedStore(gating: a.path)
+        let job = sut.startTransfer(sources: [src.path], from: source, into: out.path, on: LocalFileStore(), title: "t")
+        await source.waitUntilGateIsHit()
+
+        XCTAssertTrue(sut.canSkip(unwanted, in: mac))
+        XCTAssertFalse(sut.canSkip(started, in: mac), "the copy is already inside it")
+        XCTAssertFalse(sut.canSkip(outside, in: mac), "not part of the copy")
+        sut.skip(unwanted, in: mac)
+        XCTAssertFalse(sut.canSkip(unwanted, in: mac), "already skipped")
+
+        source.openGate()
+        await job.finished()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: out.path + "/Src/A/Keep/f.bin"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: out.path + "/Src/A/Unwanted"))
+        XCTAssertFalse(sut.canSkip(try local.item(at: a.path + "/Keep"), in: mac), "copy over: nothing to offer")
+    }
+
     func test_failedTransfersStayVisibleUntilDismissed() async throws {
         let sut = makeSUT(externals: [])
         await sut.refresh()

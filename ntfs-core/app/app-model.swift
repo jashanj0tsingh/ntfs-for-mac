@@ -9,11 +9,14 @@ public final class TransferJob: Identifiable {
     public let progress = TransferProgress()
     /// Every drive this copy reads from or writes to.
     let driveIDs: Set<String>
+    /// What's being copied: the source store's id and the items picked (for "Skip in Current Copy").
+    let sourceStoreID: String
+    let sourcePaths: [String]
     public internal(set) var isActive = true
     @ObservationIgnored var task: Task<Void, Never>?
 
-    init(title: String, driveIDs: Set<String>) {
-        self.title = title; self.driveIDs = driveIDs
+    init(title: String, driveIDs: Set<String>, sourceStoreID: String = "", sourcePaths: [String] = []) {
+        self.title = title; self.driveIDs = driveIDs; self.sourceStoreID = sourceStoreID; self.sourcePaths = sourcePaths
     }
 
     public func cancel() { progress.cancel() }
@@ -292,7 +295,8 @@ public final class AppModel {
     @discardableResult
     public func startTransfer(sources: [String], from source: FileStore, into directory: String, on destination: FileStore, title: String) -> TransferJob {
         let job = TransferJob(title: title,
-                              driveIDs: driveIDs(of: source, paths: sources).union(driveIDs(of: destination, paths: [directory])))
+                              driveIDs: driveIDs(of: source, paths: sources).union(driveIDs(of: destination, paths: [directory])),
+                              sourceStoreID: source.id, sourcePaths: sources)
         transfers.append(job)
         let progress = job.progress
         let metrics = TransferMetricsLog(log: log, interval: logInterval, source: source, destination: destination)
@@ -350,6 +354,26 @@ public final class AppModel {
             && Breadcrumbs.isInside(URL(fileURLWithPath: browser.currentPath), root: root) {
             await browser.reload()
         }
+    }
+
+    // MARK: Skipping part of a running copy
+
+    /// The running copy that includes `item` (seen in `browser`) and hasn't reached it yet.
+    private func copyAhead(of item: FileItem, in browser: BrowserModel) -> TransferJob? {
+        let url = URL(fileURLWithPath: item.path)
+        return transfers.first { job in
+            job.isActive && job.sourceStoreID == browser.store.id && !job.progress.isCancelled
+                && job.sourcePaths.contains { Breadcrumbs.isInside(url, root: URL(fileURLWithPath: $0)) }
+                && !job.progress.hasStarted(item.path) && !job.progress.isSkipped(item.path)
+        }
+    }
+
+    /// True if a running copy will get to `item` later, so it can still be left out.
+    public func canSkip(_ item: FileItem, in browser: BrowserModel) -> Bool { copyAhead(of: item, in: browser) != nil }
+
+    /// Leaves `item` (and everything inside it) out of the running copy.
+    public func skip(_ item: FileItem, in browser: BrowserModel) {
+        copyAhead(of: item, in: browser)?.progress.skip(item.path)
     }
 
     public func dismiss(_ job: TransferJob) {

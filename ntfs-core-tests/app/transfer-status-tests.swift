@@ -68,6 +68,16 @@ final class TransferStatusTests: XCTestCase {
         XCTAssertEqual(done.detail, "Copied 12 files (1000B)")
     }
 
+    func test_skippedItemsAreCounted() {
+        var s = snapshot()
+        s.skippedItems = 2
+        XCTAssertEqual(status(s).detail, "1000B of 4000B · 12 of 340 files · 250B/s · 12s left · 2 skipped")
+        s.isScanning = true
+        XCTAssertEqual(status(s).detail, "Found 340 files (4000B) · copied 12 (1000B) · 250B/s · 2 skipped")
+        s.state = .finished
+        XCTAssertEqual(status(s).detail, "Copied 12 files (1000B) · 2 skipped")
+    }
+
     func test_percentageNeverRoundsUpToAFalse100() {
         var s = snapshot()
         s.completedBytes = 3_999

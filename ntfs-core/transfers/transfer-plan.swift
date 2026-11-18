@@ -38,18 +38,20 @@ public enum TransferPlanner {
 
     /// Builds the whole plan up front. Copies use `walk` instead, so writing starts while scanning continues.
     public static func plan(sources: [String], from source: FileStore, into directory: String, on destination: FileStore,
-                            policy: ConflictPolicy, isCancelled: () -> Bool = { false }) throws -> TransferPlan {
+                            policy: ConflictPolicy, isCancelled: () -> Bool = { false },
+                            skip: (String) -> Bool = { _ in false }) throws -> TransferPlan {
         var steps: [TransferStep] = [], skipped: [String] = []
         try walk(sources: sources, from: source, into: directory, on: destination, policy: policy, isCancelled: isCancelled,
-                 skipped: { skipped.append($0) }, emit: { steps.append($0) })
+                 skip: skip, skipped: { skipped.append($0) }, emit: { steps.append($0) })
         return TransferPlan(steps: steps, skipped: skipped)
     }
 
     /// Emits every step as it is found: folders before their contents. Every source is checked (exists, not
     /// copied into itself, name clash resolved) before the first step is emitted. `isCancelled` is checked
-    /// before each folder is listed, so a long scan stops promptly.
+    /// before each folder is listed, so a long scan stops promptly. `skip` is asked once for each item, just before
+    /// it's emitted; returning true leaves it, and everything inside it, out (a skipped folder isn't even listed).
     public static func walk(sources: [String], from source: FileStore, into directory: String, on destination: FileStore,
-                            policy: ConflictPolicy, isCancelled: () -> Bool = { false },
+                            policy: ConflictPolicy, isCancelled: () -> Bool = { false }, skip: (String) -> Bool = { _ in false },
                             skipped: (String) -> Void = { _ in }, emit: (TransferStep) throws -> Void) throws {
         var taken = Set(try destination.list(directory, showHidden: true).map(\.name))
         var roots: [(item: FileItem, target: String)] = []
@@ -70,24 +72,25 @@ public enum TransferPlanner {
             taken.insert(name)
             roots.append((item, destination.join(directory, name)))
         }
-        for root in roots {
+        for root in roots where !skip(root.item.path) {
             try walk(root.item, source: source, to: root.target, destination: destination,
-                     isCancelled: isCancelled, skipped: skipped, emit: emit)
+                     isCancelled: isCancelled, skip: skip, skipped: skipped, emit: emit)
         }
     }
 
     private static func walk(_ item: FileItem, source: FileStore, to target: String, destination: FileStore,
-                             isCancelled: () -> Bool, skipped: (String) -> Void, emit: (TransferStep) throws -> Void) throws {
+                             isCancelled: () -> Bool, skip: (String) -> Bool, skipped: (String) -> Void,
+                             emit: (TransferStep) throws -> Void) throws {
         if item.isDirectory {
             if isCancelled() { throw TransferError.cancelled }
             try emit(TransferStep(sourcePath: item.path, destinationPath: target, isDirectory: true, size: 0, modified: item.modified))
             let children = try source.list(item.path, showHidden: true)
-            for child in children where !isJunk(child) && !child.isDirectory {
+            for child in children where !isJunk(child) && !child.isDirectory && !skip(child.path) {
                 try emit(fileStep(child, to: destination.join(target, child.name)))
             }
-            for child in children where !isJunk(child) && child.isDirectory {
+            for child in children where !isJunk(child) && child.isDirectory && !skip(child.path) {
                 try walk(child, source: source, to: destination.join(target, child.name), destination: destination,
-                         isCancelled: isCancelled, skipped: skipped, emit: emit)
+                         isCancelled: isCancelled, skip: skip, skipped: skipped, emit: emit)
             }
             children.filter(isJunk).forEach { skipped($0.path) }
         } else {

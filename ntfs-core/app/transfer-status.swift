@@ -43,5 +43,10 @@ public struct TransferStatus: Equatable {
                 .joined(separator: " · ")
             currentItem = s.currentName.isEmpty ? nil : s.currentName
         }
+        switch s.state {
+        case .running where !isCancelling, .finished, .cancelled:
+            if s.skippedItems > 0 { detail += " · \(s.skippedItems) skipped" }
+        default: break
+        }
     }
 }
