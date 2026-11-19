@@ -571,6 +571,41 @@ final class AppModelTests: XCTestCase {
         XCTAssertFalse(sut.canSkip(try local.item(at: a.path + "/Keep"), in: mac), "copy over: nothing to offer")
     }
 
+    func test_itemsARunningCopyStillNeedsCannotBeRenamed() async throws {
+        let src = home.appendingPathComponent("Src")
+        try FileManager.default.createDirectory(at: src.appendingPathComponent("A"), withIntermediateDirectories: true)
+        try randomData(500).write(to: src.appendingPathComponent("A/f.bin"))
+        try FileManager.default.createDirectory(at: home.appendingPathComponent("Other"), withIntermediateDirectories: true)
+        let out = home.appendingPathComponent("Out")
+        try FileManager.default.createDirectory(at: out.appendingPathComponent("Older"), withIntermediateDirectories: true)
+        let sut = makeSUT(externals: [])
+        await sut.refresh()
+        let mac = try XCTUnwrap(sut.browser(for: sut.drives[0]))
+        let local = LocalFileStore()
+
+        let source = GatedStore(gating: src.appendingPathComponent("A").path)
+        let job = sut.startTransfer(sources: [src.path], from: source, into: out.path, on: LocalFileStore(), title: "t")
+        await source.waitUntilGateIsHit()
+
+        for busy in [src.path + "/A/f.bin", src.path, out.path, out.path + "/Src"] {
+            let item = FileItem(path: busy, name: (busy as NSString).lastPathComponent, isDirectory: true, isSymlink: false,
+                                isHidden: false, size: nil, modified: nil)          // the copy may not have made it yet
+            let renamed = await mac.rename(item, to: "Renamed")
+            XCTAssertFalse(renamed, busy)
+            XCTAssertEqual(mac.errorMessage, "“\((busy as NSString).lastPathComponent)” is part of a copy that’s still running. Rename it when the copy finishes.")
+            mac.errorMessage = nil
+        }
+        for free in [home.appendingPathComponent("Other").path, out.path + "/Older"] {
+            let renamed = await mac.rename(try local.item(at: free), to: "Renamed " + UUID().uuidString)
+            XCTAssertTrue(renamed, free)
+        }
+
+        source.openGate()
+        await job.finished()
+        let afterwards = await mac.rename(try local.item(at: out.path + "/Src"), to: "Done")
+        XCTAssertTrue(afterwards, "copy over: free to rename")
+    }
+
     func test_failedTransfersStayVisibleUntilDismissed() async throws {
         let sut = makeSUT(externals: [])
         await sut.refresh()

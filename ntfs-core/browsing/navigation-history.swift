@@ -18,6 +18,12 @@ public struct NavigationHistory: Sendable {
         current = url
     }
 
+    /// A folder was renamed: every visited place in it follows the new name.
+    public mutating func moved(_ old: URL, to new: URL) {
+        let follow = { Breadcrumbs.moved($0, from: old, to: new) }
+        current = follow(current); back = back.map(follow); forward = forward.map(follow)
+    }
+
     public mutating func goBack() -> URL? {
         guard let previous = back.popLast() else { return nil }
         forward.append(current)

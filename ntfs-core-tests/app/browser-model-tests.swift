@@ -121,11 +121,60 @@ final class BrowserModelTests: XCTestCase {
         let a = try XCTUnwrap(sut.visibleItems.first { $0.name == "a.txt" })
         let start = sut.revision
         let same = await sut.rename(a, to: "a.txt")
-        let blank = await sut.rename(a, to: "   ")
         XCTAssertTrue(same)
-        XCTAssertFalse(blank)
-        XCTAssertEqual(sut.revision, start, "no re-listing")
         XCTAssertNil(sut.errorMessage)
+        let blank = await sut.rename(a, to: "   ")
+        XCTAssertFalse(blank)
+        XCTAssertEqual(sut.errorMessage, "Please enter a name.", "never fails silently")
+        XCTAssertEqual(sut.revision, start, "no re-listing")
+    }
+
+    func test_renameIgnoresSpacesAroundTheName() async throws {
+        let sut = makeSUT()
+        await sut.reload()
+        let renamed = await sut.rename(try XCTUnwrap(sut.visibleItems.first { $0.name == "a.txt" }), to: "  notes.txt \n")
+        XCTAssertTrue(renamed)
+        XCTAssertTrue(sut.visibleItems.contains { $0.name == "notes.txt" })
+    }
+
+    func test_aNameWindowsCantUseSaysWhy() async throws {
+        let store = NTFSFileStore(volume: try NTFSImage.make(in: self).mount(), id: "n")
+        try store.createDirectory("/Docs")
+        let sut = BrowserModel(store: store, rootPath: "/", rootName: "WIN")
+        await sut.reload()
+        let docs = sut.visibleItems[0]
+        _ = await sut.rename(docs, to: "Docs.")
+        XCTAssertEqual(sut.errorMessage, "Names on Windows drives can’t end with a dot.")
+        _ = await sut.rename(docs, to: "a:b")
+        XCTAssertEqual(sut.errorMessage, "“a:b” can’t be used as a name here. Avoid characters like : * ? \" < > | \\.")
+    }
+
+    func test_renamingTheFolderYouAreInOrOneAboveItFollowsTheNewName() async throws {
+        let sut = makeSUT()
+        await sut.reload()
+        let photos = try XCTUnwrap(sut.visibleItems.first { $0.name == "Photos" })
+        await sut.open(photos)
+        await sut.open(try XCTUnwrap(sut.visibleItems.first))                 // now in Photos/2024
+        await sut.goBack()                                                     // in Photos, 2024 is Forward
+        await sut.goBack()                                                     // at the root
+
+        let renamed = await sut.rename(photos, to: "Pictures")
+        XCTAssertTrue(renamed)
+        await sut.goForward()
+        XCTAssertEqual(sut.currentPath, root.path + "/Pictures")
+        XCTAssertEqual(sut.visibleItems.map(\.name), ["2024"])
+        await sut.goForward()
+        XCTAssertEqual(sut.currentPath, root.path + "/Pictures/2024")
+        XCTAssertNil(sut.errorMessage)
+
+        let rootListing = await sut.listing(of: root.path)
+        let pictures = try XCTUnwrap(rootListing.first { $0.name == "Pictures" })
+        let again = await sut.rename(pictures, to: "Albums")                   // the folder above, from a column
+        XCTAssertTrue(again)
+        XCTAssertEqual(sut.currentPath, root.path + "/Albums/2024")
+        XCTAssertEqual(sut.breadcrumbs.map(\.name), ["Stub", "Albums", "2024"])
+        await sut.goBack()
+        XCTAssertEqual(sut.currentPath, root.path + "/Albums")
     }
 
     func test_renameInAColumnBesideTheCurrentFolderReListsThatColumn() async throws {

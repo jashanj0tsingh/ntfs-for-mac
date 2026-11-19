@@ -62,6 +62,16 @@ struct BrowserView: View {
             }
         }
         .background(palette.background.color)
+        // On the folder, not the table, so Rename… works in every view.
+        .alert("Rename", isPresented: Binding(get: { browser.renaming != nil }, set: { if !$0 { browser.renaming = nil } }),
+               presenting: browser.renaming) { item in
+            TextField("Name", text: $newName)
+            Button("Rename") { Task { await browser.rename(item, to: newName) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { item in
+            Text("Enter a new name for “\(item.name)”.")
+        }
+        .onChange(of: browser.renaming) { _, item in if let item { newName = item.name } }
         .onKeyPress(.space) {
             guard let item = browser.selectedItems.first else { return .ignored }
             Task { await preview(item) }
@@ -138,15 +148,6 @@ struct BrowserView: View {
         .tableStyle(.inset)
         .alternatingRowBackgrounds(.disabled)
         .scrollContentBackground(.hidden)
-        .alert("Rename", isPresented: Binding(get: { browser.renaming != nil }, set: { if !$0 { browser.renaming = nil } }),
-               presenting: browser.renaming) { item in
-            TextField("Name", text: $newName)
-            Button("Rename") { Task { await browser.rename(item, to: newName) } }
-            Button("Cancel", role: .cancel) {}
-        } message: { item in
-            Text("Enter a new name for “\(item.name)”.")
-        }
-        .onChange(of: browser.renaming) { _, item in if let item { newName = item.name } }
         .contextMenu(forSelectionType: String.self) { ids in
             contextMenu(for: browser.visibleItems.filter { ids.contains($0.id) })
         } primaryAction: { ids in

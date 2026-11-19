@@ -18,6 +18,13 @@ public enum Breadcrumbs {
         }
     }
 
+    /// Where `url` ends up once the folder `old` (or `url` itself) is renamed to `new`; unchanged if it's elsewhere.
+    public static func moved(_ url: URL, from old: URL, to new: URL) -> URL {
+        guard isInside(url, root: old) else { return url }
+        let extra = url.standardizedFileURL.pathComponents.dropFirst(old.standardizedFileURL.pathComponents.count)
+        return extra.reduce(new) { $0.appendingPathComponent($1) }
+    }
+
     public static func isInside(_ url: URL, root: URL) -> Bool {
         let path = url.standardizedFileURL.pathComponents
         let rootPath = root.standardizedFileURL.pathComponents

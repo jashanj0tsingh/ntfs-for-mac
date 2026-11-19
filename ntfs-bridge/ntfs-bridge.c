@@ -690,6 +690,7 @@ int nb_rename(nb_volume *nv, const char *path, const char *new_name)
     if (ntfs_forbidden_chars(new_uname, new_len, TRUE)) { rc = EINVAL; goto out; }
     if (!(dir = open_path(v, NULL, parent))) { rc = nb_err(ENOENT); goto out; }
     if (!(ni = open_path(v, dir, leaf))) { rc = nb_err(ENOENT); goto out; }
+    if (ni->mft_no < FILE_first_user) { rc = EPERM; goto out; }     // $MFT, $Extend…: found by name, never renamed
     if (!strcmp(leaf, new_name)) goto out;                          // same name: nothing to do
 
     nb_name_search search = { new_uname, new_len, ni->mft_no, v, 0 };
@@ -705,16 +706,25 @@ int nb_rename(nb_volume *nv, const char *path, const char *new_name)
     ntfs_inode_update_times(dir, NTFS_UPDATE_MCTIME);
 
     errno = 0;
-    // ntfs_delete() always closes both ni and dir.
-    if (ntfs_delete(v, path, ni, dir, old_uname, (u8)old_len)) {
-        rc = nb_err(EIO);
-        // Undo: take the new name off again so the item keeps only its old one.
-        if (asprintf(&new_path, "%s%s%s", parent, strcmp(parent, "/") ? "/" : "", new_name) > 0
-            && (dir = open_path(v, NULL, parent)) && (ni = open_path(v, dir, new_name)))
-            ntfs_delete(v, new_path, ni, dir, new_uname, (u8)new_len);
-        else if (dir) ntfs_inode_close(dir);
-    }
+    // ntfs_delete() always closes both ni and dir, even when it fails.
+    int failed = ntfs_delete(v, path, ni, dir, old_uname, (u8)old_len);
     ni = dir = NULL;
+    if (failed) {
+        rc = nb_err(EIO);
+        // Undo: take the new name off again, but only if the old one is still there. ntfs_delete can fail after
+        // removing the name (while saving), and removing the new name then would delete the item outright.
+        ntfs_inode *old_ni = NULL;
+        if (asprintf(&new_path, "%s%s%s", parent, strcmp(parent, "/") ? "/" : "", new_name) > 0
+            && (dir = open_path(v, NULL, parent))
+            && (old_ni = open_path(v, dir, leaf))) {
+            int same_item = (ni = open_path(v, dir, new_name)) && ni->mft_no == old_ni->mft_no;
+            ntfs_inode_close(old_ni);
+            if (same_item) {
+                ntfs_delete(v, new_path, ni, dir, new_uname, (u8)new_len);
+                ni = dir = NULL;
+            }
+        }
+    }
 
 out:
     if (ni) ntfs_inode_close(ni);

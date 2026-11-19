@@ -173,6 +173,9 @@ public final class BrowserModel {
         }
     }
 
+    /// Says why an item can't be renamed right now (a running copy still needs it), or nil if it can.
+    @ObservationIgnored public var renameBlocker: ((String) -> String?)?
+
     /// The item the Rename sheet is open for.
     public var renaming: FileItem?
 
@@ -186,10 +189,12 @@ public final class BrowserModel {
 
     /// Gives `item` a new name. Returns true once it has it (or already had it).
     @discardableResult
-    public func rename(_ item: FileItem, to name: String) async -> Bool {
+    public func rename(_ item: FileItem, to typed: String) async -> Bool {
+        let name = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         if name == item.name { return true }
-        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        guard !name.isEmpty else { errorMessage = "Please enter a name."; return false }
         guard isWritable else { errorMessage = TransferError.destinationReadOnly.localizedDescription; return false }
+        if let reason = renameBlocker?(item.path) { errorMessage = reason; return false }
         let store = store
         let path = item.path
         do {
@@ -199,9 +204,16 @@ public final class BrowserModel {
             return false
         }
         let folder = (path as NSString).deletingLastPathComponent
-        let renamed = store.join(folder, name)
-        if selection.contains(path) { selection.remove(path); selection.insert(renamed) }
-        await refresh(changed: [folder])
+        let old = URL(fileURLWithPath: path), new = URL(fileURLWithPath: store.join(folder, name))
+        let wasInIt = Breadcrumbs.isInside(history.current, root: old)
+        history.moved(old, to: new)                     // the folder you're in, or one above it, keeps its new name
+        selection = Set(selection.map { Breadcrumbs.moved(URL(fileURLWithPath: $0), from: old, to: new).path })
+        if wasInIt {
+            listings.removeAll()
+            await reload()
+        } else {
+            await refresh(changed: [folder])
+        }
         return true
     }
 
@@ -209,6 +221,7 @@ public final class BrowserModel {
         let code = (error as? NTFSError)?.code ?? (error as? POSIXError).map { $0.code.rawValue }
         switch code {
         case EEXIST: return "The name “\(name)” is already taken. Please choose a different name."
+        case EINVAL where name.hasSuffix("."): return "Names on Windows drives can’t end with a dot."
         case EINVAL, EILSEQ: return "“\(name)” can’t be used as a name here. Avoid characters like : * ? \" < > | \\."
         case ENAMETOOLONG: return "That name is too long."
         default: return error.localizedDescription
