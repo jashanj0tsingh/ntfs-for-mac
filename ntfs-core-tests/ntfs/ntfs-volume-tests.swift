@@ -150,6 +150,8 @@ final class NTFSVolumeTests: XCTestCase {
         }
         XCTAssertThrowsError(try volume.rename("/missing", to: "c")) { XCTAssertEqual(($0 as? NTFSError)?.code, ENOENT) }
         XCTAssertThrowsError(try volume.rename("/", to: "c")) { XCTAssertEqual(($0 as? NTFSError)?.code, EPERM) }
+        XCTAssertThrowsError(try volume.rename("/$Extend", to: "c")) { XCTAssertEqual(($0 as? NTFSError)?.code, EPERM) }
+        XCTAssertThrowsError(try volume.rename("/$MFT", to: "c")) { XCTAssertEqual(($0 as? NTFSError)?.code, EPERM) }
         try volume.rename("/a", to: "a")                                   // same name: nothing to do
         XCTAssertEqual(try volume.read("/a"), Data("1".utf8))
         XCTAssertEqual(try volume.read("/b"), Data("2".utf8))
