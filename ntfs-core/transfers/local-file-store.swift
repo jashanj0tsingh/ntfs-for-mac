@@ -44,7 +44,8 @@ public final class LocalFileStore: FileStore {
         return LocalReader(fd: fd, size: Int64(st.st_size))
     }
 
-    public func createForWriting(_ path: String, size: Int64) throws -> ByteWriter {
+    /// (The date is set when the file is finished.)
+    public func createForWriting(_ path: String, size: Int64, modified: Date?) throws -> ByteWriter {
         let fd = Darwin.open(path, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
         guard fd >= 0 else { throw posixError("create \((path as NSString).lastPathComponent)") }
         _ = fcntl(fd, F_NOCACHE, 1)

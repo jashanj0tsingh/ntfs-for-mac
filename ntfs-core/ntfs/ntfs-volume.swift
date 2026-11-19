@@ -221,11 +221,12 @@ public final class NTFSVolume: @unchecked Sendable {
         }
     }
 
-    /// Creates or replaces `path`, preallocating `size` bytes.
-    public func createFile(_ path: String, size: Int64) throws -> NTFSFileWriter {
+    /// Creates or replaces `path`, preallocating `size` bytes. Giving the date now (the one it will be closed
+    /// with) saves rewriting the file's bookkeeping when it's closed.
+    public func createFile(_ path: String, size: Int64, modified: Date? = nil) throws -> NTFSFileWriter {
         try withHandle("create file") { h in
             var file: OpaquePointer?
-            try Self.check(nb_create(h, path, size, &file), "create file")
+            try Self.check(nb_create(h, path, size, modified.map(unixSeconds) ?? 0, &file), "create file")
             openFiles += 1
             return NTFSFileWriter(volume: self, file: file!)
         }
@@ -288,13 +289,16 @@ public final class NTFSFileWriter: @unchecked Sendable {
         let rc: Int32? = volume.lock.withLock {
             guard let file else { return nil }
             self.file = nil
-            return nb_close(file, modified.map { Int64($0.timeIntervalSince1970) } ?? 0)
+            return nb_close(file, modified.map(unixSeconds) ?? 0)
         }
         guard let rc else { return }
         volume.fileClosed()
         try NTFSVolume.check(rc, "finish file")
     }
 }
+
+/// Whole seconds, as the bridge stores them (create and close must agree).
+private func unixSeconds(_ date: Date) -> Int64 { Int64(date.timeIntervalSince1970) }
 
 // MARK: - Listing callback
 

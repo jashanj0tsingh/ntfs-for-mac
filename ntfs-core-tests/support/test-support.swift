@@ -134,7 +134,9 @@ final class GatedStore: FileStore, @unchecked Sendable {
     }
     func remove(_ path: String) throws { try local.remove(path) }
     func openForReading(_ path: String) throws -> ByteReader { try local.openForReading(path) }
-    func createForWriting(_ path: String, size: Int64) throws -> ByteWriter { try local.createForWriting(path, size: size) }
+    func createForWriting(_ path: String, size: Int64, modified: Date?) throws -> ByteWriter {
+        try local.createForWriting(path, size: size, modified: modified)
+    }
 }
 
 /// Holds a test at a point until it opens the gate, without blocking the main actor.

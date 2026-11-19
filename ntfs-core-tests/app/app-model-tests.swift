@@ -477,6 +477,34 @@ final class AppModelTests: XCTestCase {
         await job.finished()
     }
 
+    func test_aFolderTheCopyAddsNothingToIsNotReListedWhileItRuns() async throws {
+        // Re-listing a big folder every tick held the drive lock and stalled the copy writing next to it.
+        let root = try makeTemporaryDirectory().appendingPathComponent("Root")
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Slow"), withIntermediateDirectories: true)
+        try randomData(10_000).write(to: root.appendingPathComponent("first.bin"))
+        let quiet = home.appendingPathComponent("Quiet")
+        try FileManager.default.createDirectory(at: quiet, withIntermediateDirectories: true)
+        let source = GatedStore(gating: root.appendingPathComponent("Slow").path)      // the copy stalls here
+        let sut = AppModel(drives: FakeDriveListing(home: home, externals: []),
+                           sessions: WriteSessionManager(runner: FakeCommandRunner(), opener: FakeOpener(image: nil)),
+                           pasteboard: SystemPasteboard(board),
+                           previews: PreviewStager(cacheDirectory: home.appendingPathComponent(".previews")),
+                           log: RecordingTransferLog(), liveRefreshInterval: .milliseconds(20))
+        await sut.refresh()
+        let mac = try XCTUnwrap(sut.browser(for: sut.drives[0]))
+        await mac.navigate(to: quiet.path)
+        let before = mac.revision
+
+        let job = sut.startTransfer(sources: [root.path], from: source, into: home.path, on: mac.store, title: "t")
+        await source.waitUntilGateIsHit()
+        try await Task.sleep(for: .milliseconds(300))                                // ~15 ticks
+
+        XCTAssertTrue(job.isActive, "copy still running")
+        XCTAssertEqual(mac.revision, before, "nothing landed in Quiet, so it wasn't re-listed")
+        source.openGate()
+        await job.finished()
+    }
+
     func test_aDrivesFreeSpaceUpdatesWhileACopyWritesToIt() async throws {
         let root = try makeTemporaryDirectory().appendingPathComponent("Root")
         try FileManager.default.createDirectory(at: root.appendingPathComponent("Slow"), withIntermediateDirectories: true)

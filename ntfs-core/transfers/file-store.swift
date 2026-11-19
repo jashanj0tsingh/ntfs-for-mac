@@ -30,8 +30,15 @@ public protocol FileStore: AnyObject, Sendable {
     /// Deletes a file or a folder and everything in it.
     func remove(_ path: String) throws
     func openForReading(_ path: String) throws -> ByteReader
-    /// Creates or replaces a file, preallocating `size` bytes where the file system allows.
-    func createForWriting(_ path: String, size: Int64) throws -> ByteWriter
+    /// Creates or replaces a file, preallocating `size` bytes where the file system allows. `modified` is the date
+    /// it will be finished with, if known: NTFS records it now instead of rewriting the file's bookkeeping at the end.
+    func createForWriting(_ path: String, size: Int64, modified: Date?) throws -> ByteWriter
+}
+
+extension FileStore {
+    public func createForWriting(_ path: String, size: Int64) throws -> ByteWriter {
+        try createForWriting(path, size: size, modified: nil)
+    }
 }
 
 extension FileStore {
