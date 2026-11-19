@@ -38,6 +38,8 @@ public final class TransferProgress: Sendable {
         var walked = Totals(), counted = Totals()
         var folderTotals: [String: Totals] = [:]
         var walkDone = false, countDone = false
+        /// Destination folders the copy has put something new in since the last `takeChangedFolders()`.
+        var changedFolders: Set<String> = []
         var onChange: (@Sendable (Snapshot) -> Void)?
     }
 
@@ -169,6 +171,14 @@ public final class TransferProgress: Sendable {
             if inner.scanFinishedAt == nil { inner.scanFinishedAt = now }
         }
     }
+
+    /// The destination folders that gained an item since the last call (the live refresh re-lists only these).
+    public func takeChangedFolders() -> Set<String> {
+        inner.withLock { inner in defer { inner.changedFolders = [] }; return inner.changedFolders }
+    }
+
+    /// Something new now exists in `folder` at the destination.
+    func added(to folder: String) { inner.withLock { _ = $0.changedFolders.insert(folder) } }
 
     func startFile(_ name: String) { update { s, _, _ in s.currentName = name } }
 

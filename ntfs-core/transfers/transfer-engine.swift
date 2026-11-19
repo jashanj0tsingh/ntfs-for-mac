@@ -133,12 +133,16 @@ public final class TransferEngine: Sendable {
                 case .folder(let step):
                     let existed = destination.exists(step.destinationPath)
                     try destination.createDirectory(step.destinationPath)
-                    if !existed { createdFolders.append(step.destinationPath) }
+                    if !existed {
+                        createdFolders.append(step.destinationPath)
+                        progress.added(to: (step.destinationPath as NSString).deletingLastPathComponent)
+                    }
                 case .chunk(let chunk):
                     if chunk.file != writing {
                         progress.startFile(chunk.step.relativePath.isEmpty ? chunk.step.name : chunk.step.relativePath)
                         writer = try destination.createForWriting(chunk.step.destinationPath, size: chunk.step.size)
                         writing = chunk.file
+                        progress.added(to: (chunk.step.destinationPath as NSString).deletingLastPathComponent)
                     }
                     if chunk.count > 0 {
                         try writer!.write(chunk.buffer, count: chunk.count, at: chunk.offset)

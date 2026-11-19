@@ -126,6 +126,17 @@ public final class BrowserModel {
         return paths
     }
 
+    /// Something new landed in `folders` (a running copy): re-list the ones on screen and nothing else, since
+    /// listing a big folder holds the drive lock the copy is writing under.
+    public func refresh(changed folders: Set<String>) async {
+        let changed = Set(folders.map { URL(fileURLWithPath: $0).standardizedFileURL.path })
+        if changed.contains(URL(fileURLWithPath: currentPath).standardizedFileURL.path) { await reload(); return }
+        let stale = listings.keys.filter { changed.contains(URL(fileURLWithPath: $0).standardizedFileURL.path) }
+        guard !stale.isEmpty else { return }
+        for path in stale { listings[path] = nil }
+        revision += 1
+    }
+
     /// Another folder's contents, listed and sorted like the current one (kept until the next reload).
     public func listing(of path: String) async -> [FileItem] {
         if path == currentPath { return visibleItems }

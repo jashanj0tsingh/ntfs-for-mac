@@ -218,6 +218,30 @@ final class BrowserModelTests: XCTestCase {
         XCTAssertEqual(listed.count, 4)
     }
 
+    func test_aCopysChangesReListOnlyTheFoldersOnScreenThatGotSomething() async throws {
+        let sut = makeSUT()
+        await sut.reload()
+        let photos = root.appendingPathComponent("Photos")
+        await sut.open(try XCTUnwrap(sut.visibleItems.first { $0.name == "Photos" }))
+        _ = await sut.listing(of: root.path)                           // root shown as a column
+        let start = sut.revision
+
+        await sut.refresh(changed: [root.appendingPathComponent("Elsewhere").path])
+        XCTAssertEqual(sut.revision, start, "nothing on screen changed: no listing")
+
+        try Data().write(to: root.appendingPathComponent("c.txt"))
+        await sut.refresh(changed: [root.path])                       // a column, not the current folder
+        XCTAssertGreaterThan(sut.revision, start, "columns redraw")
+        let listed = await sut.listing(of: root.path)
+        XCTAssertEqual(listed.count, 4, "that column is listed again")
+
+        try Data().write(to: photos.appendingPathComponent("new.jpg"))
+        let before = sut.revision
+        await sut.refresh(changed: [photos.path + "/"])                // same folder, spelled differently
+        XCTAssertGreaterThan(sut.revision, before)
+        XCTAssertTrue(sut.visibleItems.contains { $0.name == "new.jpg" })
+    }
+
     private func makeSUT() -> BrowserModel {
         BrowserModel(store: LocalFileStore(), rootPath: root.path, rootName: "Stub")
     }

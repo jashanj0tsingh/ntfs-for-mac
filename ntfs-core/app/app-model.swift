@@ -348,12 +348,13 @@ public final class AppModel {
         }
         let interval = liveRefreshInterval
         job.task = Task { [weak self] in
-            // Re-list the destination while the copy runs, so new items show up as they land.
+            // Re-list the destination while the copy runs, so new items show up as they land. Only folders the
+            // copy has added something to: re-listing a big folder holds the drive lock the copy writes under.
             let liveRefresh = Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: interval)
                     guard !Task.isCancelled, let self else { return }
-                    await self.reloadBrowsers(on: destination, under: directory)
+                    await self.reloadBrowsers(on: destination, showing: progress.takeChangedFolders())
                     await self.refreshUsage(of: job.driveIDs)
                 }
             }
@@ -386,6 +387,12 @@ public final class AppModel {
             && Breadcrumbs.isInside(URL(fileURLWithPath: browser.currentPath), root: root) {
             await browser.reload()
         }
+    }
+
+    /// Lets every browser on `store` re-list whichever of `folders` it has on screen.
+    private func reloadBrowsers(on store: FileStore, showing folders: Set<String>) async {
+        guard !folders.isEmpty else { return }
+        for browser in browsers.values where browser.store === store { await browser.refresh(changed: folders) }
     }
 
     // MARK: Skipping part of a running copy

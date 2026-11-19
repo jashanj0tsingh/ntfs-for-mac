@@ -19,6 +19,19 @@ final class TransferEngineTests: XCTestCase {
         XCTAssertEqual(report.completedBytes, report.totalBytes)
     }
 
+    func test_reportsEachFolderItAddedSomethingToOnce() throws {
+        // The live refresh re-lists only these, instead of every open folder on every tick.
+        let tree = try makeTree()
+        let ntfs = try ntfsStore()
+        let progress = TransferProgress()
+        try ntfs.createDirectory("/Quiet")
+        try TransferEngine(chunkSize: 1 << 20, depth: 3).run(sources: [tree.path + "/Docs"], from: local, into: "/",
+                                                             on: ntfs, policy: .keepBoth, progress: progress)
+
+        XCTAssertEqual(progress.takeChangedFolders(), ["/", "/Docs", "/Docs/sub"])
+        XCTAssertEqual(progress.takeChangedFolders(), [], "drained")
+    }
+
     func test_ntfsToMac() throws {
         let ntfs = try ntfsStore()
         try write(randomData(2_500_000), to: "/movie.mkv", in: ntfs)
