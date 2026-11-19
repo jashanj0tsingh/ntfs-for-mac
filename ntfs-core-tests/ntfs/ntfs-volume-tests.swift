@@ -150,6 +150,37 @@ final class NTFSVolumeTests: XCTestCase {
         XCTAssertLessThan(written, 9 * 1024 * 1024)
     }
 
+    func test_creatingFilesDoesNotRereadTheDrivesBookkeepingForEachFile() throws {
+        // Each new file needs free space ($Bitmap), a file record ($MFT) and a folder entry. On a
+        // spinning USB drive every uncached read of those is a head seek away from the data being
+        // written, which stalled 50 MB video copies at ~5 MB/s. They should come from memory.
+        let volume = try NTFSImage.make(in: self).mount()
+        try volume.createDirectory("/videos")
+        let before = volume.ioStats()
+        for i in 0..<100 { try volume.write(randomData(64 * 1024), to: "/videos/clip\(i).mp4") }
+        let reads = volume.ioStats().reads - before.reads
+        XCTAssertLessThan(reads, 10, "bookkeeping comes from memory, not ~19 device reads per file (was \(reads))")
+    }
+
+    func test_bookkeepingReadFromMemoryStaysInStepWithWrites() throws {
+        // Free space, records and folder entries change on every write; whatever is cached must too.
+        let image = try NTFSImage.make(in: self)
+        let payloads = (0..<40).map { _ in randomData(Int.random(in: 1...300_000)) }
+        do {
+            let volume = try image.mount()
+            try volume.createDirectory("/d")
+            for (i, p) in payloads.enumerated() { try volume.write(p, to: "/d/f\(i)") }
+            for i in stride(from: 0, to: payloads.count, by: 2) { try volume.remove("/d/f\(i)") }
+            for i in stride(from: 0, to: payloads.count, by: 2) { try volume.write(payloads[i], to: "/d/f\(i)") }
+            XCTAssertEqual(try volume.list("/d").count, payloads.count)
+            for (i, p) in payloads.enumerated() { XCTAssertEqual(try volume.read("/d/f\(i)"), p) }
+            try volume.close()
+        }
+        let again = try image.mount(readOnly: true)     // what reached the disk, not the cache
+        for (i, p) in payloads.enumerated() { XCTAssertEqual(try again.read("/d/f\(i)"), p, "f\(i)") }
+        XCTAssertGreaterThan(try again.info().freeBytes, 0)
+    }
+
     func test_concurrentCallsAreSerialisedSafely() throws {
         let volume = try NTFSImage.make(in: self).mount()
         let payloads = (0..<8).map { _ in randomData(200_000) }

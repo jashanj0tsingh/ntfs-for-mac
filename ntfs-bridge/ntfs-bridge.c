@@ -104,14 +104,48 @@ int nb_authopen(const char *device_path, int writable, int *fd_out)
 // arbitrary I/O. Unaligned requests bounce through a sector-aligned buffer
 // (read-modify-write for partial sectors). Regular image files work the same way.
 
+// MARK: Bookkeeping cache
+//
+// libntfs-3g re-reads its bookkeeping (the $Bitmap free-space map, $MFT file records, folder
+// indexes) in small pieces for every file it creates: ~19 device reads per file. On a spinning USB
+// drive each one is a head seek away from the data being written, which held 50 MB video copies to
+// ~5 MB/s in bursts. Small reads are served from 64 KiB blocks kept in memory instead.
+//
+// Write-through: every write goes to the disk first, then into any cached block it overlaps (a failed
+// write drops those blocks), so the cache never holds anything the disk doesn't. All calls are
+// serialised by NTFSVolume's lock, and only one handle writes a device, so nothing else can make it stale.
+
+enum {
+    NB_CACHE_BLOCK = 64 * 1024,
+    NB_CACHE_SLOTS = 512,           // direct-mapped: 32 MiB at most, allocated as blocks are first used
+    NB_CACHE_MAX_READ = 16 * 1024,  // anything larger is file data, read straight from the disk
+};
+
+typedef struct {
+    s64 tag;                        // block number + 1; 0 = empty
+    s64 len;                        // bytes valid (short only at the end of the device)
+    char *data;
+} nb_slot;
+
 typedef struct {
     int fd;
     uint32_t sector;
     s64 pos;
     nb_io_stats st;
+    nb_slot *cache;
 } nb_dev;
 
 static nb_dev *D(struct ntfs_device *dev) { return (nb_dev *)dev->d_private; }
+
+static void cache_free(nb_dev *d)
+{
+    if (!d->cache) return;
+    for (int i = 0; i < NB_CACHE_SLOTS; i++) free(d->cache[i].data);
+    free(d->cache);
+    d->cache = NULL;
+}
+
+static nb_slot *cache_slot(nb_dev *d, s64 block) { return &d->cache[block % NB_CACHE_SLOTS]; }
 
 static s64 raw_pread(nb_dev *d, void *buf, s64 count, s64 off)
 {
@@ -140,11 +174,70 @@ static s64 raw_pwrite(nb_dev *d, const void *buf, s64 count, s64 off)
     return total;
 }
 
+/// The cached block holding `block`, read from the disk if it isn't in memory. NULL on a read error.
+static nb_slot *cache_fetch(nb_dev *d, s64 block)
+{
+    if (!d->cache && !(d->cache = calloc(NB_CACHE_SLOTS, sizeof *d->cache))) return NULL;
+    nb_slot *s = cache_slot(d, block);
+    if (s->tag == block + 1) return s;
+    if (!s->data && !(s->data = malloc(NB_CACHE_BLOCK))) return NULL;
+    s->tag = 0;
+    s64 got = raw_pread(d, s->data, NB_CACHE_BLOCK, block * NB_CACHE_BLOCK);
+    if (got < 0) return NULL;
+    s->tag = block + 1;
+    s->len = got;
+    return s;
+}
+
+static s64 cached_pread(nb_dev *d, void *buf, s64 count, s64 offset)
+{
+    s64 done = 0;
+    while (done < count) {
+        s64 at = offset + done, block = at / NB_CACHE_BLOCK, within = at % NB_CACHE_BLOCK;
+        nb_slot *s = cache_fetch(d, block);
+        if (!s) return done ? done : -1;
+        s64 n = s->len - within;
+        if (n <= 0) break;                                      // end of the device
+        if (n > count - done) n = count - done;
+        memcpy((char *)buf + done, s->data + within, (size_t)n);
+        done += n;
+    }
+    return done;
+}
+
+/// After `len` bytes at `offset` were written (`ok`), copy them into the cached blocks they overlap;
+/// after a failed write, forget those blocks.
+static void cache_patch(nb_slot *s, const void *buf, s64 len, s64 offset, int ok)
+{
+    s64 b0 = (s->tag - 1) * NB_CACHE_BLOCK;
+    if (offset >= b0 + NB_CACHE_BLOCK || offset + len <= b0) return;
+    if (!ok) { s->tag = 0; return; }
+    s64 lo = offset > b0 ? offset : b0;
+    s64 hi = offset + len < b0 + s->len ? offset + len : b0 + s->len;
+    if (hi > lo) memcpy(s->data + (lo - b0), (const char *)buf + (lo - offset), (size_t)(hi - lo));
+}
+
+static void cache_wrote(nb_dev *d, const void *buf, s64 len, s64 offset, int ok)
+{
+    if (!d->cache || len <= 0) return;
+    s64 first = offset / NB_CACHE_BLOCK, last = (offset + len - 1) / NB_CACHE_BLOCK;
+    if (last - first >= NB_CACHE_SLOTS) {                      // spans every slot: check each one once
+        for (int i = 0; i < NB_CACHE_SLOTS; i++)
+            if (d->cache[i].tag) cache_patch(&d->cache[i], buf, len, offset, ok);
+        return;
+    }
+    for (s64 block = first; block <= last; block++) {
+        nb_slot *s = cache_slot(d, block);
+        if (s->tag == block + 1) cache_patch(s, buf, len, offset, ok);
+    }
+}
+
 static s64 dev_pread(struct ntfs_device *dev, void *buf, s64 count, s64 offset)
 {
     nb_dev *d = D(dev);
     s64 ss = d->sector;
     if (count <= 0) return 0;
+    if (count <= NB_CACHE_MAX_READ) return cached_pread(d, buf, count, offset);
     if (offset % ss == 0 && count % ss == 0)
         return raw_pread(d, buf, count, offset);
 
@@ -172,8 +265,11 @@ static s64 dev_pwrite(struct ntfs_device *dev, const void *buf, s64 count, s64 o
     if (NDevReadOnly(dev)) { errno = EROFS; return -1; }
     if (count <= 0) return 0;
     NDevSetDirty(dev);
-    if (offset % ss == 0 && count % ss == 0)
-        return raw_pwrite(d, buf, count, offset);
+    if (offset % ss == 0 && count % ss == 0) {
+        s64 w = raw_pwrite(d, buf, count, offset);
+        cache_wrote(d, buf, count, offset, w == count);
+        return w;
+    }
 
     s64 start = offset - (offset % ss);
     s64 end = ((offset + count + ss - 1) / ss) * ss;
@@ -181,13 +277,15 @@ static s64 dev_pwrite(struct ntfs_device *dev, const void *buf, s64 count, s64 o
     char *bounce = calloc(1, (size_t)len);
     if (!bounce) { errno = ENOMEM; return -1; }
     // Only the first and last sectors can be partial; fetch them.
-    if (raw_pread(d, bounce, ss, start) < 0 ||
-        (len > ss && raw_pread(d, bounce + len - ss, ss, end - ss) < 0)) {
+    // (A few changed bytes of $Bitmap land here on every allocation, so these come from the cache.)
+    if (cached_pread(d, bounce, ss, start) < 0 ||
+        (len > ss && cached_pread(d, bounce + len - ss, ss, end - ss) < 0)) {
         free(bounce);
         return -1;
     }
     memcpy(bounce + (offset - start), buf, (size_t)count);
     s64 w = raw_pwrite(d, bounce, len, start);
+    cache_wrote(d, bounce, len, start, w == len);
     free(bounce);
     return w == len ? count : -1;
 }
@@ -216,6 +314,7 @@ static int dev_close(struct ntfs_device *dev)
     if (!NDevOpen(dev)) { errno = EBADF; return -1; }
     if (NDevDirty(dev)) dev_sync(dev);
     close(D(dev)->fd);
+    cache_free(D(dev));
     free(dev->d_private);
     dev->d_private = NULL;
     NDevClearOpen(dev);
@@ -307,7 +406,7 @@ int nb_mount(int fd, const char *name, int read_only, nb_volume **out)
         int e = nb_err(EIO);
         // libntfs-3g may already have closed the device (dev_close clears d_private).
         if (NDevOpen(dev)) dev_close(dev);
-        else if (dev->d_private) { free(d); close(fd); }
+        else if (dev->d_private) { cache_free(d); free(d); close(fd); }
         ntfs_device_free(dev);
         free(nv);
         return e;
