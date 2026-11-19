@@ -13,12 +13,16 @@ public final class TransferJob: Identifiable {
     /// What's being copied: the source store's id and the items picked (for "Skip in Current Copy").
     let sourceStoreID: String
     let sourcePaths: [String]
+    /// Where it writes: the destination store's id and the folder it copies into (for blocking Rename).
+    let destinationStoreID: String
+    let destinationDirectory: String
     public internal(set) var isActive = true
     @ObservationIgnored var task: Task<Void, Never>?
 
     init(title: String, driveIDs: Set<String>, sourceStoreID: String = "", sourcePaths: [String] = [],
-         progress: TransferProgress = TransferProgress()) {
+         destinationStoreID: String = "", destinationDirectory: String = "", progress: TransferProgress = TransferProgress()) {
         self.title = title; self.driveIDs = driveIDs; self.sourceStoreID = sourceStoreID; self.sourcePaths = sourcePaths
+        self.destinationStoreID = destinationStoreID; self.destinationDirectory = destinationDirectory
         self.progress = progress
     }
 
@@ -170,6 +174,8 @@ public final class AppModel {
         } else {
             return nil
         }
+        let storeID = browser.store.id
+        browser.renameBlocker = { [weak self] path in self?.renameBlockReason(path, storeID: storeID) }
         browsers[key] = browser
         return browser
     }
@@ -326,7 +332,8 @@ public final class AppModel {
     public func startTransfer(sources: [String], from source: FileStore, into directory: String, on destination: FileStore, title: String) -> TransferJob {
         let job = TransferJob(title: title,
                               driveIDs: driveIDs(of: source, paths: sources).union(driveIDs(of: destination, paths: [directory])),
-                              sourceStoreID: source.id, sourcePaths: sources)
+                              sourceStoreID: source.id, sourcePaths: sources,
+                              destinationStoreID: destination.id, destinationDirectory: directory)
         transfers.append(job)
         let progress = job.progress
         let metrics = TransferMetricsLog(log: log, interval: logInterval, source: source, destination: destination)
@@ -405,6 +412,31 @@ public final class AppModel {
                 && job.sourcePaths.contains { Breadcrumbs.isInside(url, root: URL(fileURLWithPath: $0)) }
                 && !job.progress.hasStarted(item.path) && !job.progress.isSkipped(item.path)
         }
+    }
+
+    /// Why `path` can't be renamed right now: a running copy still reads from it, writes into it, or is making it.
+    func renameBlockReason(_ path: String, storeID: String) -> String? {
+        let url = URL(fileURLWithPath: path)
+        let busy = transfers.contains { job in
+            guard job.isActive else { return false }
+            let related = { (other: String) -> Bool in
+                let other = URL(fileURLWithPath: other)
+                return Breadcrumbs.isInside(url, root: other) || Breadcrumbs.isInside(other, root: url)
+            }
+            if job.sourceStoreID == storeID && job.sourcePaths.contains(where: related) { return true }
+            guard job.destinationStoreID == storeID else { return false }
+            let directory = URL(fileURLWithPath: job.destinationDirectory)
+            if Breadcrumbs.isInside(directory, root: url) { return true }           // the folder it copies into, or one above
+            // What it's making there: "Src", or "Src 2" when a "Src" was already there.
+            let below = url.standardizedFileURL.pathComponents.dropFirst(directory.standardizedFileURL.pathComponents.count)
+            guard Breadcrumbs.isInside(url, root: directory), let top = below.first else { return false }
+            return job.sourcePaths.contains { source in
+                let name = (source as NSString).lastPathComponent
+                return top == name || top.hasPrefix((name as NSString).deletingPathExtension + " ")
+            }
+        }
+        guard busy else { return nil }
+        return "“\(url.lastPathComponent)” is part of a copy that’s still running. Rename it when the copy finishes."
     }
 
     /// True if a running copy will get to `item` later, so it can still be left out.
