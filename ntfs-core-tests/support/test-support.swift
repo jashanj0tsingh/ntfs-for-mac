@@ -133,6 +133,7 @@ final class GatedStore: FileStore, @unchecked Sendable {
         lock.withLock { _created.append(path) }
     }
     func remove(_ path: String) throws { try local.remove(path) }
+    func rename(_ path: String, to name: String) throws { try local.rename(path, to: name) }
     func openForReading(_ path: String) throws -> ByteReader { try local.openForReading(path) }
     func createForWriting(_ path: String, size: Int64, modified: Date?) throws -> ByteWriter {
         try local.createForWriting(path, size: size, modified: modified)

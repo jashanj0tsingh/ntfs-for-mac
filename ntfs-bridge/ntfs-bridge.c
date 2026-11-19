@@ -654,6 +654,89 @@ out:
     return rc;
 }
 
+typedef struct { const ntfschar *name; int len; u64 self; ntfs_volume *v; int clash; } nb_name_search;
+
+/// readdir callback: does any other entry already use this name, ignoring case (as Windows does)?
+static int find_name_clash(void *ctx, const ntfschar *name, const int len, const int type,
+                           const s64 pos, const MFT_REF mref, const unsigned dt_type)
+{
+    (void)type; (void)pos; (void)dt_type;
+    nb_name_search *s = ctx;
+    if (MREF(mref) != s->self
+        && !ntfs_names_full_collate(name, (u32)len, s->name, (u32)s->len, IGNORE_CASE, s->v->upcase, s->v->upcase_len))
+        s->clash = 1;
+    return 0;
+}
+
+int nb_rename(nb_volume *nv, const char *path, const char *new_name)
+{
+    ntfs_volume *v = nv->vol;
+    if (NVolReadOnly(v)) return EROFS;
+    if (!strcmp(path, "/")) return EPERM;
+    if (!*new_name || strchr(new_name, '/') || !strcmp(new_name, ".") || !strcmp(new_name, "..")) return EINVAL;
+
+    char *parent, *leaf;
+    int rc = split_path(path, &parent, &leaf);
+    if (rc) return rc;
+
+    ntfschar *old_uname = NULL, *new_uname = NULL;
+    int old_len = ntfs_mbstoucs(leaf, &old_uname);
+    int new_len = ntfs_mbstoucs(new_name, &new_uname);
+    ntfs_inode *dir = NULL, *ni = NULL;
+    char *new_path = NULL;
+
+    if (old_len <= 0 || new_len <= 0) { rc = EILSEQ; goto out; }
+    if (new_len > 255) { rc = ENAMETOOLONG; goto out; }
+    if (ntfs_forbidden_chars(new_uname, new_len, TRUE)) { rc = EINVAL; goto out; }
+    if (!(dir = open_path(v, NULL, parent))) { rc = nb_err(ENOENT); goto out; }
+    if (!(ni = open_path(v, dir, leaf))) { rc = nb_err(ENOENT); goto out; }
+    if (ni->mft_no < FILE_first_user) { rc = EPERM; goto out; }     // $MFT, $Extend…: found by name, never renamed
+    if (!strcmp(leaf, new_name)) goto out;                          // same name: nothing to do
+
+    nb_name_search search = { new_uname, new_len, ni->mft_no, v, 0 };
+    s64 pos = 0;
+    errno = 0;
+    if (ntfs_readdir(dir, &pos, &search, find_name_clash)) { rc = nb_err(EIO); goto out; }
+    if (search.clash) { rc = EEXIST; goto out; }
+
+    // Add the new name first, then drop the old one, so a failure never leaves the item with no name at all.
+    errno = 0;
+    if (ntfs_link(ni, dir, new_uname, (u8)new_len)) { rc = nb_err(EIO); goto out; }
+    ntfs_inode_update_times(ni, NTFS_UPDATE_CTIME);
+    ntfs_inode_update_times(dir, NTFS_UPDATE_MCTIME);
+
+    errno = 0;
+    // ntfs_delete() always closes both ni and dir, even when it fails.
+    int failed = ntfs_delete(v, path, ni, dir, old_uname, (u8)old_len);
+    ni = dir = NULL;
+    if (failed) {
+        rc = nb_err(EIO);
+        // Undo: take the new name off again, but only if the old one is still there. ntfs_delete can fail after
+        // removing the name (while saving), and removing the new name then would delete the item outright.
+        ntfs_inode *old_ni = NULL;
+        if (asprintf(&new_path, "%s%s%s", parent, strcmp(parent, "/") ? "/" : "", new_name) > 0
+            && (dir = open_path(v, NULL, parent))
+            && (old_ni = open_path(v, dir, leaf))) {
+            int same_item = (ni = open_path(v, dir, new_name)) && ni->mft_no == old_ni->mft_no;
+            ntfs_inode_close(old_ni);
+            if (same_item) {
+                ntfs_delete(v, new_path, ni, dir, new_uname, (u8)new_len);
+                ni = dir = NULL;
+            }
+        }
+    }
+
+out:
+    if (ni) ntfs_inode_close(ni);
+    if (dir) ntfs_inode_close(dir);
+    free(new_path);
+    free(old_uname);
+    free(new_uname);
+    free(parent);
+    free(leaf);
+    return rc;
+}
+
 // MARK: - Files
 
 int nb_open(nb_volume *nv, const char *path, nb_file **out, int64_t *size_out)

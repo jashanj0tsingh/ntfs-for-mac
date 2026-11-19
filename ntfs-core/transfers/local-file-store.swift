@@ -34,6 +34,19 @@ public final class LocalFileStore: FileStore {
         try FileManager.default.removeItem(atPath: path)
     }
 
+    public func rename(_ path: String, to name: String) throws {
+        guard !name.isEmpty, !name.contains("/"), name != ".", name != ".." else { throw POSIXError(.EINVAL) }
+        guard exists(path) else { throw POSIXError(.ENOENT) }
+        let url = URL(fileURLWithPath: path)
+        let parent = url.deletingLastPathComponent().path
+        let siblings = try FileManager.default.contentsOfDirectory(atPath: parent)
+        // Same rule as NTFS: a name another item has, ignoring case, is taken (even on a case-sensitive disk).
+        if siblings.contains(where: { $0 != url.lastPathComponent && $0.caseInsensitiveCompare(name) == .orderedSame }) {
+            throw POSIXError(.EEXIST)
+        }
+        guard Foundation.rename(path, join(parent, name)) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    }
+
     public func openForReading(_ path: String) throws -> ByteReader {
         let fd = Darwin.open(path, O_RDONLY)
         guard fd >= 0 else { throw posixError("open \((path as NSString).lastPathComponent)") }

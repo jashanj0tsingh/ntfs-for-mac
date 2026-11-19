@@ -109,6 +109,54 @@ final class NTFSVolumeTests: XCTestCase {
         XCTAssertThrowsError(try volume.remove("/")) { XCTAssertEqual(($0 as? NTFSError)?.code, EPERM) }
     }
 
+    func test_renameFilesAndFoldersKeepingWhatsInThem() throws {
+        let image = try NTFSImage.make(in: self)
+        let payload = randomData(300_000)
+        do {
+            let volume = try image.mount()
+            try volume.createDirectory("/Photos")
+            try volume.write(payload, to: "/Photos/a.jpg")
+            try volume.createDirectory("/Photos/2024")
+
+            try volume.rename("/Photos/a.jpg", to: "beach.jpg")
+            try volume.rename("/Photos", to: "Holiday ☀️")
+            XCTAssertEqual(try volume.list("/").map(\.name), ["Holiday ☀️"])
+            XCTAssertEqual(try volume.list("/Holiday ☀️").map(\.name).sorted(), ["2024", "beach.jpg"])
+            try volume.close()
+        }
+        let again = try image.mount(readOnly: true)
+        XCTAssertEqual(try again.read("/Holiday ☀️/beach.jpg"), payload, "survives a remount")
+        XCTAssertEqual(try again.list("/Holiday ☀️/2024"), [])
+    }
+
+    func test_renameCanChangeJustTheCaseOfAName() throws {
+        let volume = try NTFSImage.make(in: self).mount()
+        try volume.write(Data("x".utf8), to: "/readme.txt")
+        try volume.createDirectory("/docs")
+        try volume.rename("/readme.txt", to: "README.txt")
+        try volume.rename("/docs", to: "Docs")
+        XCTAssertEqual(try volume.list("/").map(\.name).sorted(), ["Docs", "README.txt"])
+        XCTAssertEqual(try volume.read("/README.txt"), Data("x".utf8))
+    }
+
+    func test_renameRefusesTakenAndInvalidNames() throws {
+        let volume = try NTFSImage.make(in: self).mount()
+        try volume.write(Data("1".utf8), to: "/a")
+        try volume.write(Data("2".utf8), to: "/b")
+        XCTAssertThrowsError(try volume.rename("/a", to: "b")) { XCTAssertEqual(($0 as? NTFSError)?.code, EEXIST) }
+        XCTAssertThrowsError(try volume.rename("/a", to: "B")) { XCTAssertEqual(($0 as? NTFSError)?.code, EEXIST) }
+        for bad in ["", ".", "..", "x/y", "x:y", "what?", String(repeating: "n", count: 256)] {
+            XCTAssertThrowsError(try volume.rename("/a", to: bad), bad)
+        }
+        XCTAssertThrowsError(try volume.rename("/missing", to: "c")) { XCTAssertEqual(($0 as? NTFSError)?.code, ENOENT) }
+        XCTAssertThrowsError(try volume.rename("/", to: "c")) { XCTAssertEqual(($0 as? NTFSError)?.code, EPERM) }
+        XCTAssertThrowsError(try volume.rename("/$Extend", to: "c")) { XCTAssertEqual(($0 as? NTFSError)?.code, EPERM) }
+        XCTAssertThrowsError(try volume.rename("/$MFT", to: "c")) { XCTAssertEqual(($0 as? NTFSError)?.code, EPERM) }
+        try volume.rename("/a", to: "a")                                   // same name: nothing to do
+        XCTAssertEqual(try volume.read("/a"), Data("1".utf8))
+        XCTAssertEqual(try volume.read("/b"), Data("2".utf8))
+    }
+
     func test_errorsCarryErrno() throws {
         let volume = try NTFSImage.make(in: self).mount()
         try volume.write(Data(), to: "/file")
@@ -129,6 +177,7 @@ final class NTFSVolumeTests: XCTestCase {
         XCTAssertThrowsError(try volume.createDirectory("/x")) { XCTAssertEqual(($0 as? NTFSError)?.code, EROFS) }
         XCTAssertThrowsError(try volume.createFile("/x", size: 1)) { XCTAssertEqual(($0 as? NTFSError)?.code, EROFS) }
         XCTAssertThrowsError(try volume.remove("/x")) { XCTAssertEqual(($0 as? NTFSError)?.code, EROFS) }
+        XCTAssertThrowsError(try volume.rename("/x", to: "y")) { XCTAssertEqual(($0 as? NTFSError)?.code, EROFS) }
     }
 
     func test_preallocationFailsFastWhenVolumeIsFull() throws {

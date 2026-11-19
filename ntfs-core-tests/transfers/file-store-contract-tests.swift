@@ -81,6 +81,28 @@ class FileStoreContractTests: XCTestCase {
         XCTAssertEqual(try store.list(root, showHidden: false), [])
     }
 
+    func test_renameKeepsContentsAndRefusesATakenName() throws {
+        let (store, root) = try makeStore()
+        try store.createDirectory(root + "/Trip")
+        let writer = try store.createForWriting(root + "/Trip/a.txt", size: 1)
+        try Data("a".utf8).withUnsafeBytes { try writer.write($0.baseAddress!, count: 1, at: 0) }
+        try writer.finish(modified: nil)
+        try store.createDirectory(root + "/Other")
+
+        try store.rename(root + "/Trip", to: "Paris 2024")
+        XCTAssertEqual(try store.list(root, showHidden: false).map(\.name).sorted(), ["Other", "Paris 2024"])
+        XCTAssertEqual(try store.list(root + "/Paris 2024", showHidden: false).map(\.name), ["a.txt"])
+
+        try store.rename(root + "/Paris 2024/a.txt", to: "A.txt")             // only the case changes
+        XCTAssertEqual(try store.list(root + "/Paris 2024", showHidden: false).map(\.name), ["A.txt"])
+
+        XCTAssertThrowsError(try store.rename(root + "/Other", to: "Paris 2024"))
+        XCTAssertThrowsError(try store.rename(root + "/Other", to: "paris 2024"))
+        XCTAssertThrowsError(try store.rename(root + "/Other", to: "a/b"))
+        XCTAssertThrowsError(try store.rename(root + "/nope", to: "x"))
+        XCTAssertTrue(store.exists(root + "/Other"))
+    }
+
     func test_hiddenItemsAreFilteredUnlessAsked() throws {
         let (store, root) = try makeStore()
         try store.createDirectory(root + "/.hidden")

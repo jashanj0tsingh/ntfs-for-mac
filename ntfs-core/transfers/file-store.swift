@@ -29,6 +29,9 @@ public protocol FileStore: AnyObject, Sendable {
     func createDirectory(_ path: String) throws
     /// Deletes a file or a folder and everything in it.
     func remove(_ path: String) throws
+    /// Gives a file or folder a new name in the same folder. Throws if another item already has that name
+    /// (ignoring case); changing only the case is allowed.
+    func rename(_ path: String, to name: String) throws
     func openForReading(_ path: String) throws -> ByteReader
     /// Creates or replaces a file, preallocating `size` bytes where the file system allows. `modified` is the date
     /// it will be finished with, if known: NTFS records it now instead of rewriting the file's bookkeeping at the end.

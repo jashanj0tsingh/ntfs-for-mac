@@ -72,6 +72,9 @@ int nb_list(nb_volume *vol, const char *path, int show_system, nb_list_cb cb, vo
 int nb_mkdir(nb_volume *vol, const char *path);
 /// Removes a file or an empty folder.
 int nb_remove(nb_volume *vol, const char *path);
+/// Renames a file or folder in place (same folder). `new_name` is one name, not a path. A name already taken
+/// (ignoring case, as Windows does) is EEXIST; changing only the case of the name is fine.
+int nb_rename(nb_volume *vol, const char *path, const char *new_name);
 
 /// Opens an existing file for reading.
 int nb_open(nb_volume *vol, const char *path, nb_file **out, int64_t *size_out);

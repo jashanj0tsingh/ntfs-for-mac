@@ -70,6 +70,8 @@ struct AppCommands: Commands {
             Button("New Folder") { if let browser { Task { await browser.createFolder() } } }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
                 .disabled(browser?.isWritable != true)
+            Button("Rename…") { browser?.beginRename() }
+                .disabled(browser?.canRename != true)
         }
         CommandGroup(before: .toolbar) {
             ForEach(FolderViewStyle.allCases) { option in

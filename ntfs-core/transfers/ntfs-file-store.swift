@@ -27,6 +27,8 @@ public final class NTFSFileStore: FileStore {
 
     public func remove(_ path: String) throws { try volume.removeRecursively(path) }
 
+    public func rename(_ path: String, to name: String) throws { try volume.rename(path, to: name) }
+
     public func openForReading(_ path: String) throws -> ByteReader { NTFSReaderAdapter(try volume.openFile(path)) }
 
     public func createForWriting(_ path: String, size: Int64, modified: Date?) throws -> ByteWriter {
