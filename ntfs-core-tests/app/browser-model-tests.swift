@@ -90,6 +90,66 @@ final class BrowserModelTests: XCTestCase {
         XCTAssertTrue(sut.visibleItems.contains { $0.name == "untitled folder 2" })
     }
 
+    func test_renameShowsAndSelectsTheNewName() async throws {
+        let sut = makeSUT()
+        await sut.reload()
+        let photos = try XCTUnwrap(sut.visibleItems.first { $0.name == "Photos" })
+        sut.selection = [photos.id]
+
+        let renamed = await sut.rename(photos, to: "Pictures")
+        XCTAssertTrue(renamed)
+        XCTAssertEqual(sut.visibleItems.map(\.name), ["Pictures", "a.txt", "b.txt"])
+        XCTAssertEqual(sut.selection, [root.path + "/Pictures"])
+        XCTAssertNil(sut.errorMessage)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.path + "/Pictures/2024"))
+    }
+
+    func test_renameToATakenNameSaysSoAndChangesNothing() async throws {
+        let sut = makeSUT()
+        await sut.reload()
+        let a = try XCTUnwrap(sut.visibleItems.first { $0.name == "a.txt" })
+
+        let renamed = await sut.rename(a, to: "B.TXT")
+        XCTAssertFalse(renamed)
+        XCTAssertEqual(sut.errorMessage, "The name “B.TXT” is already taken. Please choose a different name.")
+        XCTAssertEqual(sut.visibleItems.map(\.name), ["Photos", "a.txt", "b.txt"])
+    }
+
+    func test_renameToTheSameNameOrABlankOneDoesNothing() async throws {
+        let sut = makeSUT()
+        await sut.reload()
+        let a = try XCTUnwrap(sut.visibleItems.first { $0.name == "a.txt" })
+        let start = sut.revision
+        let same = await sut.rename(a, to: "a.txt")
+        let blank = await sut.rename(a, to: "   ")
+        XCTAssertTrue(same)
+        XCTAssertFalse(blank)
+        XCTAssertEqual(sut.revision, start, "no re-listing")
+        XCTAssertNil(sut.errorMessage)
+    }
+
+    func test_renameInAColumnBesideTheCurrentFolderReListsThatColumn() async throws {
+        let sut = makeSUT()
+        await sut.reload()
+        await sut.open(try XCTUnwrap(sut.visibleItems.first { $0.name == "Photos" }))
+        let rootListing = await sut.listing(of: root.path)
+        let b = try XCTUnwrap(rootListing.first { $0.name == "b.txt" })
+
+        let renamed = await sut.rename(b, to: "c.txt")
+        XCTAssertTrue(renamed)
+        let listed = await sut.listing(of: root.path)
+        XCTAssertEqual(listed.map(\.name), ["Photos", "a.txt", "c.txt"])
+    }
+
+    func test_readOnlyStoreRefusesRename() async throws {
+        let sut = BrowserModel(store: LocalFileStore(isWritable: false), rootPath: root.path, rootName: "RO")
+        await sut.reload()
+        let renamed = await sut.rename(try XCTUnwrap(sut.visibleItems.first), to: "x")
+        XCTAssertFalse(renamed)
+        XCTAssertNotNil(sut.errorMessage)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.path + "/Photos"))
+    }
+
     func test_deleteSelection() async {
         let sut = makeSUT()
         await sut.reload()

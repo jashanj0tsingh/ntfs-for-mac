@@ -173,6 +173,37 @@ public final class BrowserModel {
         }
     }
 
+    /// Gives `item` a new name. Returns true once it has it (or already had it).
+    @discardableResult
+    public func rename(_ item: FileItem, to name: String) async -> Bool {
+        if name == item.name { return true }
+        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        guard isWritable else { errorMessage = TransferError.destinationReadOnly.localizedDescription; return false }
+        let store = store
+        let path = item.path
+        do {
+            try await Task.detached { try store.rename(path, to: name) }.value
+        } catch {
+            errorMessage = Self.renameMessage(for: error, name: name)
+            return false
+        }
+        let folder = (path as NSString).deletingLastPathComponent
+        let renamed = store.join(folder, name)
+        if selection.contains(path) { selection.remove(path); selection.insert(renamed) }
+        await refresh(changed: [folder])
+        return true
+    }
+
+    private static func renameMessage(for error: Error, name: String) -> String {
+        let code = (error as? NTFSError)?.code ?? (error as? POSIXError).map { $0.code.rawValue }
+        switch code {
+        case EEXIST: return "The name “\(name)” is already taken. Please choose a different name."
+        case EINVAL, EILSEQ: return "“\(name)” can’t be used as a name here. Avoid characters like : * ? \" < > | \\."
+        case ENAMETOOLONG: return "That name is too long."
+        default: return error.localizedDescription
+        }
+    }
+
     public func deleteSelection() async {
         let paths = Array(selection)
         let store = store
