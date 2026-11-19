@@ -1,0 +1,9 @@
+*.xcodeproj/
+build/
+DerivedData/
+.build/
+*.xcresult
+.DS_Store
+xcuserdata/
+dist/
+*.profraw

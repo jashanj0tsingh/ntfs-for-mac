@@ -1,0 +1,176 @@
+import Foundation
+
+/// One folder view over any FileStore: listing, navigation, selection, folder ops.
+@MainActor
+@Observable
+public final class BrowserModel {
+    public let store: FileStore
+    public let rootPath: String
+    public let rootName: String
+
+    public private(set) var items: [FileItem] = []
+    public private(set) var isLoading = false
+    public var errorMessage: String?
+    public var selection: Set<String> = []
+    public var sort = FileSort()
+    public var filter = ""
+    public var showHidden = false
+    /// Goes up every time the folder is reloaded, so views showing other folders (columns) reload too.
+    public private(set) var revision = 0
+    @ObservationIgnored private var loadGeneration = 0
+    @ObservationIgnored private var anchor: String?
+    @ObservationIgnored private var listings: [String: [FileItem]] = [:]
+    private var history: NavigationHistory
+
+    public init(store: FileStore, rootPath: String, rootName: String) {
+        self.store = store; self.rootPath = rootPath; self.rootName = rootName
+        history = NavigationHistory(start: URL(fileURLWithPath: rootPath))
+    }
+
+    public var currentPath: String { history.current.path }
+    public var isWritable: Bool { store.isWritable }
+    public var canGoUp: Bool { currentPath != URL(fileURLWithPath: rootPath).path }
+    public var canGoBack: Bool { history.canGoBack }
+    public var canGoForward: Bool { history.canGoForward }
+
+    public var breadcrumbs: [Breadcrumb] {
+        Breadcrumbs.trail(root: URL(fileURLWithPath: rootPath), rootName: rootName, current: history.current)
+    }
+
+    public var visibleItems: [FileItem] {
+        let filtered = filter.isEmpty ? items : items.filter { $0.name.localizedCaseInsensitiveContains(filter) }
+        return filtered.sorted(by: sort)
+    }
+
+    public var selectedItems: [FileItem] { items.filter { selection.contains($0.id) } }
+
+    // MARK: Loading & navigation
+
+    /// Lists the current folder. Only the latest request applies its result: a slow listing of a
+    /// folder the user has already left must never replace what's on screen.
+    public func reload() async {
+        loadGeneration += 1
+        let generation = loadGeneration
+        isLoading = true
+        let (store, path, hidden) = (store, currentPath, showHidden)
+        let result = await Task.detached(priority: .userInitiated) { Result { try store.list(path, showHidden: hidden) } }.value
+        guard generation == loadGeneration else { return }
+        isLoading = false
+        switch result {
+        case .success(let listed):
+            items = listed
+            listings = [:]
+            revision += 1
+            errorMessage = nil
+            selection.formIntersection(items.map(\.id))
+        case .failure(let error):
+            items = []
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Opens a folder (returns true). Files are left to the caller (preview / open).
+    @discardableResult
+    public func open(_ item: FileItem) async -> Bool {
+        guard item.isDirectory else { return false }
+        await navigate(to: item.path)
+        return true
+    }
+
+    public func navigate(to path: String) async {
+        let url = URL(fileURLWithPath: path)
+        guard Breadcrumbs.isInside(url, root: URL(fileURLWithPath: rootPath)) else { return }
+        history.visit(url)
+        selection = []
+        await reload()
+    }
+
+    public func goUp() async {
+        guard canGoUp else { return }
+        await navigate(to: (currentPath as NSString).deletingLastPathComponent)
+    }
+
+    public func goBack() async {
+        guard history.goBack() != nil else { return }
+        await reload()
+    }
+
+    public func goForward() async {
+        guard history.goForward() != nil else { return }
+        await reload()
+    }
+
+    // MARK: Clicking (icon and column views)
+
+    /// A click on `item`: selects just it, or with ⌘ (`toggling`) adds or removes it, or with ⇧ (`extending`)
+    /// selects the run from the last click to it.
+    public func click(_ item: FileItem, toggling: Bool = false, extending: Bool = false) {
+        let order = visibleItems.map(\.id)
+        if extending, let anchor, let from = order.firstIndex(of: anchor), let to = order.firstIndex(of: item.id) {
+            selection = Set(order[min(from, to)...max(from, to)])
+            return
+        }
+        if toggling {
+            if selection.remove(item.id) == nil { selection.insert(item.id) }
+        } else {
+            selection = [item.id]
+        }
+        anchor = item.id
+    }
+
+    /// Folders shown as columns: from the root down to the current folder, plus the selected folder's contents
+    /// when exactly one folder is selected.
+    public var columnPaths: [String] {
+        var paths = breadcrumbs.map(\.url.path)
+        if selection.count == 1, let selected = selectedItems.first, selected.isDirectory { paths.append(selected.path) }
+        return paths
+    }
+
+    /// Another folder's contents, listed and sorted like the current one (kept until the next reload).
+    public func listing(of path: String) async -> [FileItem] {
+        if path == currentPath { return visibleItems }
+        if let cached = listings[path] { return cached.sorted(by: sort) }
+        let (store, hidden) = (store, showHidden)
+        let listed = (try? await Task.detached(priority: .userInitiated) { try store.list(path, showHidden: hidden) }.value) ?? []
+        listings[path] = listed
+        return listed.sorted(by: sort)
+    }
+
+    /// A click on `item` in the column showing `folder`: that folder becomes the current one, with `item` selected.
+    public func choose(_ item: FileItem, in folder: String) async {
+        if folder != currentPath { await navigate(to: folder) }
+        click(item)
+    }
+
+    // MARK: Folder operations
+
+    /// Creates "untitled folder" (or "… 2"), selects it, returns its path.
+    @discardableResult
+    public func createFolder() async -> String? {
+        guard isWritable else { errorMessage = TransferError.destinationReadOnly.localizedDescription; return nil }
+        let name = UniqueName.make("untitled folder", taken: Set(items.map(\.name)))
+        let path = store.join(currentPath, name)
+        let store = store
+        do {
+            try await Task.detached { try store.createDirectory(path) }.value
+            await reload()
+            selection = [path]
+            return path
+        } catch {
+            errorMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    public func deleteSelection() async {
+        let paths = Array(selection)
+        let store = store
+        do {
+            try await Task.detached { for path in paths { try store.remove(path) } }.value
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        selection = []
+        await reload()
+    }
+}

@@ -1,0 +1,4 @@
+module NTFSBridge {
+    header "ntfs-bridge.h"
+    export *
+}
