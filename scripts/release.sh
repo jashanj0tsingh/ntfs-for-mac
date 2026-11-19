@@ -54,5 +54,6 @@ else
   echo "⚠︎ Ad-hoc signed: first launch needs System Settings → Privacy & Security → Open Anyway (see docs/release-install.md)."
 fi
 
-shasum -a 256 "$DMG" | tee "$DMG.sha256"
+# Name the file without its folder, so `shasum -c` works next to the downloaded DMG.
+(cd "$DIST" && shasum -a 256 "${DMG:t}") | tee "$DMG.sha256"
 echo "✅ $DMG"
