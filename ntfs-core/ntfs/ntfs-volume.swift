@@ -192,6 +192,11 @@ public final class NTFSVolume: @unchecked Sendable {
         try withHandle("delete") { try Self.check(nb_remove($0, path), "delete") }
     }
 
+    /// Renames a file or folder within its folder. `name` is the new name, not a path.
+    public func rename(_ path: String, to name: String) throws {
+        try withHandle("rename") { try Self.check(nb_rename($0, path, name), "rename") }
+    }
+
     public func removeRecursively(_ path: String) throws {
         try withHandle("delete") { h in
             func remove(_ path: String) throws {
