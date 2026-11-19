@@ -4,7 +4,7 @@ DERIVED   := build/derived
 DEST      := platform=macOS,arch=$(shell uname -m)
 XCB       := xcodebuild -project $(PROJECT) -derivedDataPath $(DERIVED) -destination '$(DEST)'
 
-.PHONY: generate test coverage leaks app icon release fixture clean
+.PHONY: generate test coverage leaks app icon release release-tag fixture clean
 
 generate:            ## Regenerate the Xcode project from project.yml
 	xcodegen generate --quiet
@@ -27,8 +27,11 @@ icon:                ## Re-render the app icon (+ docs/icon-1024.png)
 fixture:             ## Rebuild the NTFS test image with mkntfs
 	./scripts/make-ntfs-fixture.sh
 
-release:             ## Universal Release build → signed, notarised DMG (see scripts/release.sh)
+release:             ## Universal Release build → DMG in dist/ (VERSION=1.2.3 BUILD=n to stamp; see scripts/release.sh)
 	./scripts/release.sh
+
+release-tag:         ## Publish a release: tag main as vVERSION and push it (make release-tag VERSION=1.2.3)
+	./scripts/tag-release.sh $(VERSION)
 
 clean:
 	rm -rf build $(PROJECT)

@@ -36,7 +36,15 @@ to approve in Privacy & Security.
 
 ## Quick start
 
-There's no signed download yet ([see Roadmap](#roadmap)), so build it. You need Xcode 26 and [Homebrew](https://brew.sh).
+1. Download the DMG from the [latest release](../../releases/latest), open it and drag **NTFS for Mac** to
+   Applications.
+2. The first time, open the app, then go to **System Settings → Privacy & Security** and click **Open Anyway**.
+   Releases aren't notarised by Apple yet. The release notes have the details.
+3. Plug in an NTFS drive. It shows up in the sidebar, readable straight away. Click **Enable Writing**, enter your
+   password, and then drop files onto it or paste with ⌘V. Click **Finish Writing** when you're done and the drive
+   goes back to Finder.
+
+Or build it yourself. You need Xcode 26 and [Homebrew](https://brew.sh):
 
 ```bash
 git clone https://github.com/jashanj0tsingh/ntfs-for-mac.git
@@ -45,10 +53,6 @@ brew install xcodegen
 make app
 open "build/derived/Build/Products/Debug/NTFS for Mac.app"
 ```
-
-Plug in an NTFS drive. It shows up in the sidebar, readable straight away. Click **Enable Writing**, enter your
-password, and then drop files onto it or paste with ⌘V. Click **Finish Writing** when you're done and the drive goes
-back to Finder.
 
 ## Features
 
@@ -175,7 +179,8 @@ open ntfs-for-mac.xcodeproj
 | `make test` | All tests, with coverage |
 | `make coverage` | Per-file coverage of our code; fails below 90% |
 | `make leaks` | Whole suite under `leaks(1)`; fails on any leak |
-| `make release` | Universal DMG (`DEVELOPER_ID=… NOTARY_PROFILE=…` to sign and notarise) |
+| `make release` | Universal DMG in `dist/` (`VERSION=… BUILD=…` to stamp; `DEVELOPER_ID=… NOTARY_PROFILE=…` to sign and notarise) |
+| `make release-tag VERSION=x.y.z` | Publish a release: tags main as `vx.y.z` once its CI has passed |
 | `make icon` | Re-render the app icon from `scripts/generate-icon.swift` |
 | `make fixture` | Rebuild the NTFS test image with `mkntfs` |
 
@@ -188,6 +193,18 @@ open ntfs-for-mac.xcodeproj
 - **Coverage gate.** CI fails if line coverage of our code drops below 90%. The vendored library isn't counted.
 - **Leak-checked.** Objects are tracked per test, and the whole suite runs under `leaks(1)`.
 - **Strict compiler.** Swift 6 strict concurrency, with warnings treated as errors.
+
+### Releases
+
+The tag is the version. `make release-tag VERSION=0.2.0` checks that you're on an up-to-date main whose CI passed,
+then pushes `v0.2.0`. The Release workflow checks the tag is on main, runs the full CI again, builds a universal
+DMG stamped 0.2.0, and publishes it with a checksum and notes drawn from the merged pull requests. Releases 0.x are
+marked pre-release. You can also start it from the Actions tab with a version. Every push to main leaves a DMG as a
+CI artifact for 30 days.
+
+Builds are ad-hoc signed until Developer ID secrets are added to the repo (`DEVELOPER_ID_P12`,
+`DEVELOPER_ID_P12_PASSWORD`, `DEVELOPER_ID`, `APPLE_ID`, `TEAM_ID`, `APP_SPECIFIC_PASSWORD`). After that the same
+workflow signs and notarises.
 
 ### Project layout
 
@@ -202,7 +219,7 @@ scripts/            test, coverage, leaks, release, icon, fixture
 
 ## Roadmap
 
-- Signed, notarised DMG on the Releases page
+- Signed and notarised releases (no more Open Anyway)
 - Show Hidden Files toggle (⌘⇧.)
 - Keep the Mac awake while a copy runs
 - Faster copies of folders with many small files

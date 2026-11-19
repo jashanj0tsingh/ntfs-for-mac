@@ -1,17 +1,76 @@
 name: Release
 
+# Push a tag (make release-tag VERSION=1.2.3), or run this from the Actions tab with a version.
+# The tag is the version: the app, the DMG and the release are all stamped from it.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release from the tip of main, e.g. 0.1.1"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+      sha: ${{ steps.v.outputs.sha }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: v
+        name: Version comes from the tag, and the tag must be on main
+        env:
+          INPUT: ${{ github.event.inputs.version }}
+        run: |
+          if [ "${{ github.event_name }}" = workflow_dispatch ]; then
+            VERSION="${INPUT#v}"; SHA=$(git rev-parse origin/main)
+          else
+            VERSION="${GITHUB_REF_NAME#v}"; SHA="$GITHUB_SHA"
+          fi
+          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::'$VERSION' isn't a version like 1.2.3"; exit 1; }
+          git merge-base --is-ancestor "$SHA" origin/main || { echo "::error::v$VERSION isn't on main"; exit 1; }
+          case "$VERSION" in 0.*) PRE=true ;; *) PRE=false ;; esac
+          { echo "version=$VERSION"; echo "tag=v$VERSION"; echo "sha=$SHA"; echo "prerelease=$PRE"; } >> "$GITHUB_OUTPUT"
+      - name: Create the tag (Actions tab only)
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          TAG="v${{ steps.v.outputs.version }}"
+          git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null && { echo "::error::$TAG already exists"; exit 1; }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "NTFS for Mac ${{ steps.v.outputs.version }}" "${{ steps.v.outputs.sha }}"
+          git push origin "$TAG"
+
+  test:
+    needs: check
+    uses: ./.github/workflows/ci.yml
+
   dmg:
+    needs: [check, test]
     runs-on: macos-26
     env:
       HAS_SIGNING: ${{ secrets.DEVELOPER_ID_P12 != '' }}
     steps:
       - uses: actions/checkout@v4
-      - run: brew install xcodegen
+        with:
+          ref: ${{ needs.check.outputs.sha }}
+      - name: Tools
+        run: |
+          brew install xcodegen
+          sudo xcode-select -s /Applications/Xcode_26.5.app || true
       - name: Import Developer ID certificate
         if: env.HAS_SIGNING == 'true'
         env:
@@ -28,11 +87,25 @@ jobs:
             --team-id "${{ secrets.TEAM_ID }}" --password "${{ secrets.APP_SPECIFIC_PASSWORD }}"
       - name: Build DMG
         env:
+          VERSION: ${{ needs.check.outputs.version }}
+          BUILD: ${{ github.run_number }}
           DEVELOPER_ID: ${{ secrets.DEVELOPER_ID }}
           NOTARY_PROFILE: ${{ env.HAS_SIGNING == 'true' && 'notary' || '' }}
         run: ./scripts/release.sh
+      - name: Release notes
+        run: |
+          if [ "$HAS_SIGNING" = true ]; then
+            printf '## Install\n\nOpen the DMG and drag **NTFS for Mac** to Applications.\n' > notes.md
+          else
+            cp docs/release-install.md notes.md
+          fi
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ needs.check.outputs.tag }}
+          name: NTFS for Mac ${{ needs.check.outputs.version }}
+          prerelease: ${{ needs.check.outputs.prerelease }}
+          body_path: notes.md
+          generate_release_notes: true
           files: |
             dist/*.dmg
             dist/*.sha256
