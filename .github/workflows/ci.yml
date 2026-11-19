@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:          # the Release workflow runs the same checks before it builds anything
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -33,3 +38,24 @@ jobs:
           path: |
             build/tests.xcresult
             build/leaks-report.txt
+
+  # Every push to main leaves a DMG behind (30 days), so the latest build is a download away without a release.
+  main-build:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          brew install xcodegen
+          sudo xcode-select -s /Applications/Xcode_26.5.app || true
+      - name: DMG
+        run: |
+          BASE=$(grep -m1 'MARKETING_VERSION' project.yml | sed -E 's/.*"(.*)".*/\1/')
+          VERSION=$BASE BUILD=${{ github.run_number }} ./scripts/release.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ntfs-for-mac-main-${{ github.run_number }}-${{ github.sha }}
+          path: dist/*.dmg*
+          retention-days: 30
