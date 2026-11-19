@@ -162,6 +162,41 @@ final class NTFSVolumeTests: XCTestCase {
         XCTAssertLessThan(reads, 10, "bookkeeping comes from memory, not ~19 device reads per file (was \(reads))")
     }
 
+    func test_aFileDatedWhenCreatedNeedsNoMoreBookkeepingWritesWhenClosed() throws {
+        // Closing used to rewrite the file record, its folder entry and the folder's record just to stamp
+        // the date: three more seeks per file on a spinning drive.
+        let image = try NTFSImage.make(in: self)
+        let volume = try image.mount()
+        let modified = Date(timeIntervalSince1970: 1_700_000_000)
+        let payload = randomData(300_000)
+        let writer = try volume.createFile("/clip.mp4", size: Int64(payload.count), modified: modified)
+        try payload.withUnsafeBytes { try writer.write($0.baseAddress!, count: payload.count, at: 0) }
+        let before = volume.ioStats()
+        try writer.close(modified: modified)
+        XCTAssertEqual(volume.ioStats().writes - before.writes, 0)
+
+        XCTAssertEqual(try volume.stat("/clip.mp4").modified, modified)
+        try volume.close()
+        let again = try image.mount(readOnly: true)
+        XCTAssertEqual(try again.read("/clip.mp4"), payload)
+        XCTAssertEqual(try again.stat("/clip.mp4").modified, modified)
+        XCTAssertEqual(try again.list("/").first?.size, Int64(payload.count), "folder entry has the final size")
+    }
+
+    func test_aFileThatEndsShortOrIsRedatedIsStillFixedUpWhenClosed() throws {
+        let volume = try NTFSImage.make(in: self).mount()
+        let created = Date(timeIntervalSince1970: 1_600_000_000), changed = Date(timeIntervalSince1970: 1_650_000_000)
+        let short = try volume.createFile("/short", size: 1_000, modified: created)
+        try Data(count: 10).withUnsafeBytes { try short.write($0.baseAddress!, count: 10, at: 0) }
+        try short.close(modified: created)
+        XCTAssertEqual(try volume.stat("/short").size, 10)
+        XCTAssertEqual(try volume.list("/").first { $0.name == "short" }?.size, 10)
+
+        let redated = try volume.createFile("/redated", size: 0, modified: created)
+        try redated.close(modified: changed)
+        XCTAssertEqual(try volume.stat("/redated").modified, changed)
+    }
+
     func test_bookkeepingReadFromMemoryStaysInStepWithWrites() throws {
         // Free space, records and folder entries change on every write; whatever is cached must too.
         let image = try NTFSImage.make(in: self)

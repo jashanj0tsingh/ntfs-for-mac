@@ -29,8 +29,8 @@ public final class NTFSFileStore: FileStore {
 
     public func openForReading(_ path: String) throws -> ByteReader { NTFSReaderAdapter(try volume.openFile(path)) }
 
-    public func createForWriting(_ path: String, size: Int64) throws -> ByteWriter {
-        NTFSWriterAdapter(try volume.createFile(path, size: size), volume: volume, path: path)
+    public func createForWriting(_ path: String, size: Int64, modified: Date?) throws -> ByteWriter {
+        NTFSWriterAdapter(try volume.createFile(path, size: size, modified: modified), volume: volume, path: path)
     }
 }
 

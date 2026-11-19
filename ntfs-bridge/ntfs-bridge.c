@@ -46,6 +46,8 @@ struct nb_file {
     MFT_REF dir;
     int writable;
     int64_t high_water;
+    int64_t size;               // preallocated by nb_create
+    int64_t mtime;              // date given to nb_create (0 = none)
 };
 
 static int nb_err(int fallback) { return errno ? errno : fallback; }
@@ -670,7 +672,7 @@ int nb_open(nb_volume *nv, const char *path, nb_file **out, int64_t *size_out)
     return 0;
 }
 
-int nb_create(nb_volume *nv, const char *path, int64_t size, nb_file **out)
+int nb_create(nb_volume *nv, const char *path, int64_t size, int64_t mtime, nb_file **out)
 {
     ntfs_volume *v = nv->vol;
     if (NVolReadOnly(v)) return EROFS;
@@ -713,12 +715,20 @@ int nb_create(nb_volume *nv, const char *path, int64_t size, nb_file **out)
     if (na->data_size != 0 && ntfs_attr_truncate(na, 0)) { rc = nb_err(EIO); goto out; }
     // Real clusters, no holes: contiguous allocation, no zero-fill, early ENOSPC.
     if (size > 0 && ntfs_attr_truncate_solid(na, size)) { rc = nb_err(ENOSPC); goto out; }
+    // Dated now, while the record and folder entry are being written anyway, so closing needn't rewrite them.
+    if (mtime > 0) {
+        struct timespec ts = { .tv_sec = mtime, .tv_nsec = 0 };
+        ni->last_data_change_time = timespec2ntfs(ts);
+        NInoSetDirty(ni);
+    }
 
     if (!(f = calloc(1, sizeof *f))) { rc = ENOMEM; goto out; }
     f->nv = nv;
     f->file = mref_of(ni);
     f->dir = mref_of(dir);
     f->writable = 1;
+    f->size = size;
+    f->mtime = mtime;
 
 out:
     if (na) ntfs_attr_close(na);
@@ -777,7 +787,9 @@ int nb_close(nb_file *f, int64_t mtime)
 {
     if (!f) return 0;
     int rc = 0;
-    if (f->writable) {
+    // Every byte arrived and the date is the one it was created with: the disk already says so.
+    int settled = f->writable && mtime > 0 && mtime == f->mtime && f->high_water == f->size;
+    if (f->writable && !settled) {
         ntfs_volume *v = f->nv->vol;
         errno = 0;
         ntfs_inode *dir = ntfs_inode_open(v, f->dir);

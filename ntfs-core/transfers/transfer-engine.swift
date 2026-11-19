@@ -140,7 +140,8 @@ public final class TransferEngine: Sendable {
                 case .chunk(let chunk):
                     if chunk.file != writing {
                         progress.startFile(chunk.step.relativePath.isEmpty ? chunk.step.name : chunk.step.relativePath)
-                        writer = try destination.createForWriting(chunk.step.destinationPath, size: chunk.step.size)
+                        writer = try destination.createForWriting(chunk.step.destinationPath, size: chunk.step.size,
+                                                                  modified: chunk.step.modified)
                         writing = chunk.file
                         progress.added(to: (chunk.step.destinationPath as NSString).deletingLastPathComponent)
                     }

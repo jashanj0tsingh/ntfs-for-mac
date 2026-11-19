@@ -76,12 +76,14 @@ int nb_remove(nb_volume *vol, const char *path);
 /// Opens an existing file for reading.
 int nb_open(nb_volume *vol, const char *path, nb_file **out, int64_t *size_out);
 /// Creates (or replaces) a file and preallocates `size` bytes of real clusters, so the
-/// copy fails fast on a full disk and lands contiguously.
-int nb_create(nb_volume *vol, const char *path, int64_t size, nb_file **out);
+/// copy fails fast on a full disk and lands contiguously. `mtime` > 0 dates it now (Unix seconds),
+/// so closing it with the same date after writing all `size` bytes touches nothing on disk.
+int nb_create(nb_volume *vol, const char *path, int64_t size, int64_t mtime, nb_file **out);
 int64_t nb_pread(nb_file *file, void *buf, int64_t count, int64_t offset);
 int64_t nb_pwrite(nb_file *file, const void *buf, int64_t count, int64_t offset);
 /// Closes a handle. For files from nb_create: trims to the bytes actually written and,
-/// if `mtime` > 0, sets the modification time (Unix seconds).
+/// if `mtime` > 0, sets the modification time (Unix seconds). Nothing is written if the file
+/// got all its bytes and the date it was created with.
 int nb_close(nb_file *file, int64_t mtime);
 
 #endif

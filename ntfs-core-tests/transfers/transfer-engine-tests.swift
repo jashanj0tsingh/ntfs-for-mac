@@ -32,6 +32,19 @@ final class TransferEngineTests: XCTestCase {
         XCTAssertEqual(progress.takeChangedFolders(), [], "drained")
     }
 
+    func test_eachFileIsCreatedWithTheDateItWillEndUpWith() throws {
+        // So an NTFS destination writes its bookkeeping once, not again when the file is closed.
+        let tree = try makeTree()
+        let out = try makeTemporaryDirectory()
+        let recorder = DatedCreates(local)
+        try copy([tree.path + "/Docs"], from: local, to: recorder, into: out.path)
+
+        let report = tree.appendingPathComponent("Docs/report.pdf").path
+        let created = try XCTUnwrap(recorder.dates[out.path + "/Docs/report.pdf"] ?? nil)
+        XCTAssertEqual(created, try local.item(at: report).modified)
+        XCTAssertEqual(recorder.dates.count, 3, "every file")
+    }
+
     func test_ntfsToMac() throws {
         let ntfs = try ntfsStore()
         try write(randomData(2_500_000), to: "/movie.mkv", in: ntfs)
@@ -281,6 +294,25 @@ final class TransferEngineTests: XCTestCase {
     }
 
     // MARK: helpers
+
+    /// Passes everything through to `store`, noting the date each file was created with.
+    private final class DatedCreates: FileStore, @unchecked Sendable {
+        let store: FileStore
+        private(set) var dates: [String: Date?] = [:]
+        init(_ store: FileStore) { self.store = store }
+        var id: String { "dated" }
+        var isWritable: Bool { true }
+        func list(_ path: String, showHidden: Bool) throws -> [FileItem] { try store.list(path, showHidden: showHidden) }
+        func item(at path: String) throws -> FileItem { try store.item(at: path) }
+        func exists(_ path: String) -> Bool { store.exists(path) }
+        func createDirectory(_ path: String) throws { try store.createDirectory(path) }
+        func remove(_ path: String) throws { try store.remove(path) }
+        func openForReading(_ path: String) throws -> ByteReader { try store.openForReading(path) }
+        func createForWriting(_ path: String, size: Int64, modified: Date?) throws -> ByteWriter {
+            dates[path] = modified
+            return try store.createForWriting(path, size: size, modified: modified)
+        }
+    }
 
     private func ntfsStore(id: String = "ntfs") throws -> NTFSFileStore {
         NTFSFileStore(volume: try NTFSImage.make(in: self).mount(), id: id)
