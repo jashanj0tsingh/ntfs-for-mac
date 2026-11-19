@@ -141,6 +141,31 @@ final class BrowserModelTests: XCTestCase {
         XCTAssertEqual(listed.map(\.name), ["Photos", "a.txt", "c.txt"])
     }
 
+    func test_renameStartsForOneSelectedItemOnAWritableDrive() async throws {
+        let sut = makeSUT()
+        await sut.reload()
+        let items = sut.visibleItems
+        XCTAssertFalse(sut.canRename, "nothing selected")
+        sut.selection = [items[0].id, items[1].id]
+        XCTAssertFalse(sut.canRename, "more than one")
+        sut.beginRename()
+        XCTAssertNil(sut.renaming)
+
+        sut.selection = [items[1].id]
+        XCTAssertTrue(sut.canRename)
+        sut.beginRename()
+        XCTAssertEqual(sut.renaming, items[1])
+        sut.beginRename(items[2])                                   // right-clicked item
+        XCTAssertEqual(sut.renaming, items[2])
+
+        let readOnly = BrowserModel(store: LocalFileStore(isWritable: false), rootPath: root.path, rootName: "RO")
+        await readOnly.reload()
+        readOnly.selection = [items[1].id]
+        XCTAssertFalse(readOnly.canRename)
+        readOnly.beginRename(items[1])
+        XCTAssertNil(readOnly.renaming)
+    }
+
     func test_readOnlyStoreRefusesRename() async throws {
         let sut = BrowserModel(store: LocalFileStore(isWritable: false), rootPath: root.path, rootName: "RO")
         await sut.reload()

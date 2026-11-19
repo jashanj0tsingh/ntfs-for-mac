@@ -173,6 +173,17 @@ public final class BrowserModel {
         }
     }
 
+    /// The item the Rename sheet is open for.
+    public var renaming: FileItem?
+
+    public var canRename: Bool { isWritable && selectedItems.count == 1 }
+
+    /// Opens the Rename sheet for `item` (a right-clicked one), or else the one selected item.
+    public func beginRename(_ item: FileItem? = nil) {
+        guard isWritable, let target = item ?? (canRename ? selectedItems.first : nil) else { return }
+        renaming = target
+    }
+
     /// Gives `item` a new name. Returns true once it has it (or already had it).
     @discardableResult
     public func rename(_ item: FileItem, to name: String) async -> Bool {

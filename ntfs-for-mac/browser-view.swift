@@ -13,6 +13,7 @@ struct BrowserView: View {
     @State private var showInspector = false
     @State private var confirmDelete = false
     @State private var isDropTarget = false
+    @State private var newName = ""
     @AppStorage("folderViewStyle") private var style: FolderViewStyle = .list
 
     var body: some View {
@@ -137,6 +138,15 @@ struct BrowserView: View {
         .tableStyle(.inset)
         .alternatingRowBackgrounds(.disabled)
         .scrollContentBackground(.hidden)
+        .alert("Rename", isPresented: Binding(get: { browser.renaming != nil }, set: { if !$0 { browser.renaming = nil } }),
+               presenting: browser.renaming) { item in
+            TextField("Name", text: $newName)
+            Button("Rename") { Task { await browser.rename(item, to: newName) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { item in
+            Text("Enter a new name for “\(item.name)”.")
+        }
+        .onChange(of: browser.renaming) { _, item in if let item { newName = item.name } }
         .contextMenu(forSelectionType: String.self) { ids in
             contextMenu(for: browser.visibleItems.filter { ids.contains($0.id) })
         } primaryAction: { ids in
@@ -151,6 +161,7 @@ struct BrowserView: View {
         if items.count == 1, let item = items.first {
             Button(item.isDirectory ? "Open" : "Quick Look") { activate(item) }
             if inCurrentFolder { Button("Get Info") { showInspector = true } }
+            if browser.isWritable { Button("Rename…") { browser.beginRename(item) } }
             Divider()
         }
         if !items.isEmpty {
