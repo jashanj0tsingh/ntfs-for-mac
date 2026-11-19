@@ -307,6 +307,7 @@ final class TransferEngineTests: XCTestCase {
         func exists(_ path: String) -> Bool { store.exists(path) }
         func createDirectory(_ path: String) throws { try store.createDirectory(path) }
         func remove(_ path: String) throws { try store.remove(path) }
+        func rename(_ path: String, to name: String) throws { try store.rename(path, to: name) }
         func openForReading(_ path: String) throws -> ByteReader { try store.openForReading(path) }
         func createForWriting(_ path: String, size: Int64, modified: Date?) throws -> ByteWriter {
             dates[path] = modified
