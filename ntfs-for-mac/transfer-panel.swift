@@ -7,11 +7,28 @@ struct TransferPanel: View {
 
     var body: some View {
         if !model.transfers.isEmpty {
-            VStack(spacing: 10) {
-                ForEach(model.transfers) { TransferRow(job: $0) }
+            VStack(alignment: .trailing, spacing: 10) {
+                if model.endedTransferCount > 1 {
+                    Button("Clear Finished") { model.dismissEnded() }
+                        .buttonStyle(.glass)
+                        .help("Remove every copy that has ended")
+                }
+                // Past two rows the panel scrolls, so it never covers much of the window.
+                if model.transfers.count > 2 {
+                    ScrollView { rows.padding(.vertical, 2) }
+                        .frame(height: 220)
+                } else {
+                    rows
+                }
             }
             .padding(14)
             .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
+    private var rows: some View {
+        VStack(spacing: 10) {
+            ForEach(model.transfers) { TransferRow(job: $0) }
         }
     }
 }
@@ -24,7 +41,15 @@ private struct TransferRow: View {
     let job: TransferJob
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+        // Only a running copy changes; an ended one is drawn once, with no timer.
+        if job.isActive {
+            TimelineView(.periodic(from: .now, by: 0.25)) { _ in row }
+        } else {
+            row
+        }
+    }
+
+    @ViewBuilder private var row: some View {
             let s = job.progress.snapshot
             let isCancelling = job.isActive && job.progress.isCancelled
             let status = TransferStatus(s, isCancelling: isCancelling, bytes: Fmt.bytes, duration: Fmt.duration)
@@ -70,7 +95,6 @@ private struct TransferRow: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 14)
             .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        }
     }
 
     private func headlineColor(_ state: TransferProgress.State) -> Color {
