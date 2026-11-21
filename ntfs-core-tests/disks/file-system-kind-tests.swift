@@ -21,6 +21,14 @@ final class FileSystemKindTests: XCTestCase {
         XCTAssertNil(FileSystemKind(diskutilType: nil, content: "Apple_APFS"))
     }
 
+    /// MBR type 0x07 is shared by NTFS and exFAT, so diskutil calls an exFAT partition "Windows_NTFS".
+    /// The mounted file system's own type is the truth when macOS recognises it.
+    func test_exFATOnAWindowsNTFSPartitionIsExFAT() {
+        XCTAssertEqual(FileSystemKind(diskutilType: "exfat", content: "Windows_NTFS"), .exfat)
+        XCTAssertEqual(FileSystemKind(diskutilType: "msdos", content: "Windows_NTFS"), .fat)
+        XCTAssertEqual(FileSystemKind(diskutilType: "ntfs", content: "Windows_NTFS"), .ntfs)
+    }
+
     func test_displayNames() {
         XCTAssertEqual(FileSystemKind.ntfs.displayName, "NTFS")
         XCTAssertEqual(FileSystemKind.apfs.displayName, "APFS")
