@@ -365,11 +365,10 @@ public final class AppModel {
                     await self.refreshUsage(of: job.driveIDs)
                 }
             }
-            let failure = await work.value
+            _ = await work.value
             liveRefresh.cancel()
-            job.isActive = false
+            job.isActive = false                    // the result stays on screen until the user dismisses it
             guard let self else { return }
-            if failure == nil || progress.snapshot.state == .cancelled { self.dismiss(job) }
             await self.reloadBrowsers(on: destination, under: directory)
             await self.refreshUsage(of: job.driveIDs)
         }

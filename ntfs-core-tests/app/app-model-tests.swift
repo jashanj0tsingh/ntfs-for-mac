@@ -617,6 +617,29 @@ final class AppModelTests: XCTestCase {
         XCTAssertTrue(sut.transfers.isEmpty)
     }
 
+    func test_finishedAndCancelledTransfersStayVisibleUntilDismissed() async throws {
+        let sut = makeSUT(externals: [])
+        await sut.refresh()
+        let src = home.appendingPathComponent("Done-\(UUID())")
+        try Data("hi".utf8).write(to: src)
+        let out = home.appendingPathComponent("Out-\(UUID())")
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+
+        let done = sut.startTransfer(sources: [src.path], from: LocalFileStore(), into: out.path, on: LocalFileStore(), title: "done")
+        await done.finished()
+        XCTAssertEqual(done.progress.snapshot.state, .finished)
+
+        let stopped = sut.startTransfer(sources: [src.path], from: LocalFileStore(), into: out.path, on: LocalFileStore(), title: "stopped")
+        stopped.cancel()
+        await stopped.finished()
+        XCTAssertEqual(stopped.progress.snapshot.state, .cancelled)
+
+        XCTAssertEqual(sut.transfers.map(\.title), ["done", "stopped"], "only the user dismisses a finished copy")
+        sut.dismiss(done)
+        sut.dismiss(stopped)
+        XCTAssertTrue(sut.transfers.isEmpty)
+    }
+
     func test_doesNotLeak() async {
         let sut = makeSUT(externals: [])
         await sut.refresh()
