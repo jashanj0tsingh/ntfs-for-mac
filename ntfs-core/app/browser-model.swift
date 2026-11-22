@@ -1,5 +1,8 @@
 import Foundation
 
+/// An arrow key, for moving the selection.
+public enum SelectionMove: Sendable { case left, right, up, down }
+
 /// One folder view over any FileStore: listing, navigation, selection, folder ops.
 @MainActor
 @Observable
@@ -127,6 +130,48 @@ public final class BrowserModel {
             selection = [item.id]
         }
         anchor = item.id
+    }
+
+    /// Arrow keys in the icon grid (`columns` items per row), as in Finder: one item left or right, a row up or
+    /// down. With nothing selected, the first item. Down from a row above a short last row lands on the last item.
+    public func moveSelection(_ move: SelectionMove, columns: Int) {
+        let order = visibleItems.map(\.id)
+        guard !order.isEmpty else { return }
+        let current = anchor.flatMap { order.firstIndex(of: $0) }
+            ?? order.firstIndex { selection.contains($0) }
+        guard let i = current else { select(order[0]); return }
+        let n = max(columns, 1), last = order.count - 1
+        let target: Int
+        switch move {
+        case .left: target = max(i - 1, 0)
+        case .right: target = min(i + 1, last)
+        case .up: target = i - n >= 0 ? i - n : i
+        case .down: target = i + n <= last ? i + n : (i / n < last / n ? last : i)
+        }
+        select(order[target])
+    }
+
+    /// Arrow keys in the column view: up and down within the folder; right into the selected folder, selecting its
+    /// first item; left back out to the enclosing folder, with the one you were in selected.
+    public func moveInColumns(_ move: SelectionMove) async {
+        switch move {
+        case .up, .down:
+            moveSelection(move, columns: 1)
+        case .right:
+            guard selection.count == 1, let folder = selectedItems.first, folder.isDirectory else { return }
+            await navigate(to: folder.path)
+            if let first = visibleItems.first { select(first.id) }
+        case .left:
+            guard canGoUp else { return }
+            let from = currentPath
+            await goUp()
+            if let item = visibleItems.first(where: { $0.path == from }) { select(item.id) }
+        }
+    }
+
+    private func select(_ id: String) {
+        selection = [id]
+        anchor = id
     }
 
     /// Folders shown as columns: from the root down to the current folder, plus the selected folder's contents

@@ -57,12 +57,8 @@ struct BrowserView: View {
             case .list: table
             case .icons:
                 IconGrid(browser: browser, draggable: draggable, open: activate) { contextMenu(for: $0) }
-                    .focusable()
-                    .focusEffectDisabled()
             case .columns:
                 ColumnBrowser(browser: browser, draggable: draggable, open: activate) { contextMenu(for: $0, inCurrentFolder: $1) }
-                    .focusable()
-                    .focusEffectDisabled()
             }
         }
         .background(palette.background.color)
