@@ -83,17 +83,12 @@ struct DriveDetailView: View {
         }
     }
 
-    /// Eject, and on its own beside it the drive's primary action (Apple HIG: trailing): Enable Writing, only for an
-    /// NTFS drive macOS can't write to (exFAT, FAT32 and the like are writable already), or Finish Writing.
+    /// The drive's primary action on its own, then Eject at the far trailing end, so Eject stays put whether or not
+    /// the drive needs Enable Writing: only an NTFS drive macOS can't write to does (exFAT, FAT32 and the like are
+    /// writable already). While writing, Finish Writing takes its place.
     @ToolbarContentBuilder private var driveActions: some ToolbarContent {
         if drive.kind == .external {
-            ToolbarItem(placement: .primaryAction) {
-                Button { Task { await model.eject(drive) } } label: { Label("Eject", systemImage: "eject") }
-                    .help("Eject “\(drive.name)”")
-                    .disabled(model.activity(for: drive) != .idle)
-            }
             if model.isWriting(drive) || drive.needsWriteEnable {
-                ToolbarSpacer(.fixed, placement: .primaryAction)
                 ToolbarItem(placement: .primaryAction) {
                     if model.isWriting(drive) {
                         Button { Task { await model.finishWriting(drive) } } label: { Label("Finish Writing", systemImage: "checkmark") }
@@ -107,6 +102,12 @@ struct DriveDetailView: View {
                             .disabled(model.activity(for: drive) != .idle)
                     }
                 }
+                ToolbarSpacer(.fixed, placement: .primaryAction)
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button { Task { await model.eject(drive) } } label: { Label("Eject", systemImage: "eject") }
+                    .help("Eject “\(drive.name)”")
+                    .disabled(model.activity(for: drive) != .idle)
             }
         }
     }
