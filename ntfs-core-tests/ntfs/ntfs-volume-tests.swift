@@ -16,6 +16,36 @@ final class NTFSVolumeTests: XCTestCase {
         XCTAssertFalse(info.wasDirty)
     }
 
+    /// Deleting must give the space back on the disk itself: what macOS (or Windows) sees after the drive is closed
+    /// and opened again. Copies preallocate each file, so write through the store, as a real copy does.
+    func test_deletingAFolderGivesItsSpaceBackAfterReopening() throws {
+        let image = try NTFSImage.make(in: self)
+        let before: Int64
+        do {
+            let volume = try image.mount()
+            before = try volume.info().freeBytes
+            let store = NTFSFileStore(volume: volume, id: "t")
+            try store.createDirectory("/Big")
+            try store.createDirectory("/Big/Inner")
+            for (i, path) in ["/Big/a.bin", "/Big/Inner/b.bin", "/Big/Inner/c.bin"].enumerated() {
+                let data = randomData(6_000_000 + i)
+                let writer = try store.createForWriting(path, size: Int64(data.count), modified: nil)
+                try data.withUnsafeBytes { try writer.write($0.baseAddress!, count: data.count, at: 0) }
+                try writer.finish(modified: nil)
+            }
+            try volume.close()
+        }
+        do {
+            let volume = try image.mount()
+            XCTAssertLessThan(try volume.info().freeBytes, before - 18_000_000, "the files took space")
+            try NTFSFileStore(volume: volume, id: "t").remove("/Big")
+            try volume.close()
+        }
+        let again = try image.mount(readOnly: true)
+        XCTAssertEqual(try again.list("/").map(\.name), [])
+        XCTAssertEqual(try again.info().freeBytes, before, accuracy: 256 * 1024, "space back on the disk")
+    }
+
     func test_rootHidesSystemFilesUnlessAsked() throws {
         let volume = try NTFSImage.make(in: self).mount()
         XCTAssertEqual(try volume.list("/").map(\.name), [])
