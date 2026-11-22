@@ -94,23 +94,31 @@ copying, it's too late to skip.
 
 ### 📊 A progress panel you can read at a glance
 
-- A ring of data copied (green) against data left, with the percentage inside
-- Time elapsed and time left
-- A bar that fills as data lands
-- Copied and total amounts, file counts, current speed, and the path of the file being written
+Copies, compressions and deletes all show up in one panel, newest on top:
 
-Time left uses the average speed since the first byte, so a run of tiny files doesn't blank it.
+- A ring with the percentage inside, and a bar that fills as data lands
+- Time elapsed and time left
+- Copied and total amounts, file counts, current speed, and the path of the file being written
+- **Cancel** on every running job. A cancelled delete stops after the file it's on.
+
+Time left uses the average speed since the first byte, so a run of tiny files doesn't blank it. Finished jobs clear
+themselves 30 seconds after they end (or all at once with **Clear Finished**). Failed ones stay until you dismiss
+them, so you never miss an error.
 
 ### 🗂️ Browse like Finder
 
-- **Icons, List and Columns** views (⌘1 / ⌘2 / ⌘3), with breadcrumbs, back and forward, and filtering
+- **Icons, List and Columns** views (⌘1 / ⌘2 / ⌘3), with arrow-key navigation in each
+- **Back, Forward and Enclosing Folder** (⌘↑). The window title shows where you are; click it to jump to any folder
+  above
 - **Quick Look** (Space) and an **info panel** (⌘I) with folder totals
 - **Copy and paste** with ⌘C / ⌘V, drag in from Finder, or copy in Finder and paste in the app
-- **New folders, rename and delete**
+- **New folders, rename and delete**, from the File menu or a right-click, as in Finder: right-click empty space for
+  New Folder and Paste. Deletes show progress and can be cancelled
 - **Compress** to a `.zip` beside the items, as Finder does, on the Mac or straight onto an NTFS drive (photos and
   videos are stored as they are, so they zip at copy speed)
 - The folder you're copying into **refreshes live** while the copy runs
-- **Themes**: System, Light and Dark
+- **Native look**: Apple's system colours and your accent colour throughout, in Light and Dark (or following the
+  system)
 
 ## Requirements
 
