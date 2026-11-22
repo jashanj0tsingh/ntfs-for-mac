@@ -90,7 +90,7 @@ struct AppCommands: Commands {
             // Every toolbar action is in the menu bar too (Apple HIG).
             if let model, let drive = model.selectedDrive, drive.kind == .external {
                 Divider()
-                if drive.fileSystem == .ntfs {
+                if model.isWriting(drive) || drive.needsWriteEnable {
                     Button(model.isWriting(drive) ? "Finish Writing" : "Enable Writing") {
                         Task { model.isWriting(drive) ? await model.finishWriting(drive) : await model.enableWriting(drive) }
                     }

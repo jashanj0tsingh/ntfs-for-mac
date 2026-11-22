@@ -16,12 +16,10 @@ struct SidebarView: View {
                     DriveRow(drive: drive)
                         .tag(drive.id)
                         .contextMenu {
-                            if drive.fileSystem == .ntfs {
-                                if model.isWriting(drive) {
-                                    Button("Finish Writing") { Task { await model.finishWriting(drive) } }
-                                } else {
-                                    Button("Enable Writing") { Task { await model.enableWriting(drive) } }
-                                }
+                            if model.isWriting(drive) {
+                                Button("Finish Writing") { Task { await model.finishWriting(drive) } }
+                            } else if drive.needsWriteEnable {
+                                Button("Enable Writing") { Task { await model.enableWriting(drive) } }
                             }
                             Button("Eject") { Task { await model.eject(drive) } }
                         }

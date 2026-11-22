@@ -73,7 +73,7 @@ struct DriveDetailView: View {
                     HStack(spacing: 10) {
                         Button("Mount") { Task { await model.mount(drive) } }
                             .buttonStyle(.glass)
-                        if drive.fileSystem == .ntfs {
+                        if drive.needsWriteEnable {
                             Button("Enable Writing") { Task { await model.enableWriting(drive) } }
                         }
                     }
@@ -83,14 +83,18 @@ struct DriveDetailView: View {
         }
     }
 
-    /// The one prominent toolbar action (Apple HIG: trailing, one per window), with Eject beside it.
+    /// Eject, and on its own beside it the drive's primary action (Apple HIG: trailing): Enable Writing, only for an
+    /// NTFS drive macOS can't write to (exFAT, FAT32 and the like are writable already), or Finish Writing.
     @ToolbarContentBuilder private var driveActions: some ToolbarContent {
         if drive.kind == .external {
-            ToolbarItemGroup(placement: .primaryAction) {
+            ToolbarItem(placement: .primaryAction) {
                 Button { Task { await model.eject(drive) } } label: { Label("Eject", systemImage: "eject") }
                     .help("Eject “\(drive.name)”")
                     .disabled(model.activity(for: drive) != .idle)
-                if drive.fileSystem == .ntfs {
+            }
+            if model.isWriting(drive) || drive.needsWriteEnable {
+                ToolbarSpacer(.fixed, placement: .primaryAction)
+                ToolbarItem(placement: .primaryAction) {
                     if model.isWriting(drive) {
                         Button { Task { await model.finishWriting(drive) } } label: { Label("Finish Writing", systemImage: "checkmark") }
                             .labelStyle(.titleAndIcon)
