@@ -106,7 +106,9 @@ Time left uses the average speed since the first byte, so a run of tiny files do
 - **Icons, List and Columns** views (⌘1 / ⌘2 / ⌘3), with breadcrumbs, back and forward, and filtering
 - **Quick Look** (Space) and an **info panel** (⌘I) with folder totals
 - **Copy and paste** with ⌘C / ⌘V, drag in from Finder, or copy in Finder and paste in the app
-- **New folders and delete**
+- **New folders, rename and delete**
+- **Compress** to a `.zip` beside the items, as Finder does, on the Mac or straight onto an NTFS drive (photos and
+  videos are stored as they are, so they zip at copy speed)
 - The folder you're copying into **refreshes live** while the copy runs
 - **Themes**: System, Light, Dark and Dracula
 
@@ -211,8 +213,9 @@ workflow signs and notarises.
 ```text
 ntfs-core/          Swift framework: drives, NTFS volume, copy engine, view models (all tested)
 ntfs-core-tests/    XCTest suite and fixtures
-ntfs-bridge/        Small C API over libntfs-3g (authopen, raw-device I/O, file handles)
+ntfs-bridge/        Small C APIs over libntfs-3g (authopen, raw-device I/O, file handles) and miniz (zip writing)
 vendor/ntfs-3g/     libntfs-3g 2022.10.3, unmodified (see vendor/ntfs-3g/VENDORED.md)
+vendor/miniz/       miniz 3.1.2 for zip archives, unmodified (see vendor/miniz/VENDORED.md)
 ntfs-for-mac/       SwiftUI app (thin views over ntfs-core)
 scripts/            test, coverage, leaks, release, icon, fixture
 ```
@@ -237,3 +240,5 @@ Issues and pull requests are welcome. Please keep to the house style: a failing 
 
 Built on [libntfs-3g](https://github.com/tuxera/ntfs-3g), © Tuxera Inc. and the ntfs-3g contributors, also
 under GPL-2.0-or-later. Without their decades of work on NTFS, this app wouldn't exist.
+
+Compress uses [miniz](https://github.com/richgel999/miniz) by Rich Geldreich and contributors, under the MIT licence.

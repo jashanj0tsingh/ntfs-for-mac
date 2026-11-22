@@ -167,6 +167,9 @@ struct BrowserView: View {
         }
         if !items.isEmpty {
             Button("Copy") { model.copy(items, from: browser) }
+            if browser.isWritable {
+                Button(Self.compressTitle(items)) { model.compress(items, in: browser) }
+            }
         }
         // Only while a copy that includes these items hasn't reached them yet.
         let skippable = items.filter { model.canSkip($0, in: browser) }
@@ -182,6 +185,15 @@ struct BrowserView: View {
                 Divider()
                 Button("Delete…", role: .destructive) { confirmDelete = true }
             }
+        }
+    }
+
+    /// "Compress “Name”", or "Compress 3 Items", as Finder words it.
+    static func compressTitle(_ items: [FileItem]) -> String {
+        switch items.count {
+        case 0: "Compress"
+        case 1: "Compress “\(items[0].name)”"
+        default: "Compress \(items.count) Items"
         }
     }
 

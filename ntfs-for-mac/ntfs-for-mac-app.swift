@@ -72,6 +72,10 @@ struct AppCommands: Commands {
                 .disabled(browser?.isWritable != true)
             Button("Rename…") { browser?.beginRename() }
                 .disabled(browser?.canRename != true)
+            Button(BrowserView.compressTitle(browser?.selectedItems ?? [])) {
+                if let browser { model?.compress(browser.selectedItems, in: browser) }
+            }
+            .disabled(browser?.canCompress != true || model == nil)
         }
         CommandGroup(before: .toolbar) {
             ForEach(FolderViewStyle.allCases) { option in

@@ -81,7 +81,7 @@ final class ZipArchiverTests: XCTestCase {
         let root = try makeTree()
         let out = try makeTemporaryDirectory().appendingPathComponent("Root.zip")
         let progress = TransferProgress()
-        progress.onChange = { snapshot in if snapshot.completedFiles >= 1 { progress.cancel() } }
+        progress.onChange = { [weak progress] snapshot in if snapshot.completedFiles >= 1 { progress?.cancel() } }
 
         XCTAssertThrowsError(try ZipArchiver.run(sources: [root.path], from: LocalFileStore(), to: out.path,
                                                  on: LocalFileStore(), progress: progress)) {
