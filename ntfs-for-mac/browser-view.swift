@@ -156,34 +156,35 @@ struct BrowserView: View {
         }
     }
 
-    /// `inCurrentFolder` is false for items in another column, where only Open, Copy and Skip apply.
+    /// Items' menus act on the items; an empty `items` is a click on the folder's empty space (FolderMenu).
     @ViewBuilder
     private func contextMenu(for items: [FileItem], inCurrentFolder: Bool = true) -> some View {
-        if items.count == 1, let item = items.first {
-            Button(item.isDirectory ? "Open" : "Quick Look") { activate(item) }
-            if inCurrentFolder { Button("Get Info") { showInspector = true } }
-            if browser.isWritable { Button("Rename…") { browser.beginRename(item) } }
-            Divider()
-        }
-        if !items.isEmpty {
-            Button("Copy") { model.copy(items, from: browser) }
-            // Dim, don't hide: on a read-only drive it's there but greyed, so it's clear it exists.
-            Button(Self.compressTitle(items)) { model.compress(items, in: browser) }
-                .disabled(!browser.isWritable)
-        }
         // Only while a copy that includes these items hasn't reached them yet.
         let skippable = items.filter { model.canSkip($0, in: browser) }
-        if !skippable.isEmpty {
-            Button(skippable.count == 1 ? "Skip in Current Copy" : "Skip \(skippable.count) Items in Current Copy") {
-                for item in skippable { model.skip(item, in: browser) }
-            }
-        }
-        if browser.isWritable && inCurrentFolder {
-            Button("Paste") { Task { await model.paste(into: browser) } }.disabled(!model.canPaste(into: browser))
-            Button("New Folder") { Task { await browser.createFolder() } }
-            if !items.isEmpty {
-                Divider()
-                Button("Delete…", role: .destructive) { confirmDelete = true }
+        let entries = FolderMenu.entries(itemCount: items.count, inCurrentFolder: inCurrentFolder,
+                                         isWritable: browser.isWritable, canSkip: !skippable.isEmpty)
+        ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
+            switch entry {
+            case .open:
+                if let item = items.first { Button(item.isDirectory ? "Open" : "Quick Look") { activate(item) } }
+            case .getInfo: Button("Get Info") { showInspector = true }
+            case .rename:
+                if let item = items.first { Button("Rename…") { browser.beginRename(item) } }
+            case .copy: Button("Copy") { model.copy(items, from: browser) }
+            // Dim, don't hide: on a read-only drive these are there but greyed, so it's clear they exist.
+            case .compress:
+                Button(Self.compressTitle(items)) { model.compress(items, in: browser) }.disabled(!browser.isWritable)
+            case .skip:
+                Button(skippable.count == 1 ? "Skip in Current Copy" : "Skip \(skippable.count) Items in Current Copy") {
+                    for item in skippable { model.skip(item, in: browser) }
+                }
+            case .newFolder:
+                Button("New Folder") { Task { await browser.createFolder() } }.disabled(!browser.isWritable)
+            case .paste:
+                Button("Paste") { Task { await model.paste(into: browser) } }
+                    .disabled(!browser.isWritable || !model.canPaste(into: browser))
+            case .delete: Button("Delete…", role: .destructive) { confirmDelete = true }
+            case .divider: Divider()
             }
         }
     }

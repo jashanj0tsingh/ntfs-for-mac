@@ -81,6 +81,7 @@ struct IconGrid<Menu: View>: View {
                 .frame(maxWidth: .infinity, minHeight: geo.size.height, alignment: .top)
                 .contentShape(Rectangle())
                 .onTapGesture { browser.selection = [] }        // a click on empty space clears the selection
+                .contextMenu { menu([]) }                       // and a right-click there is the folder's own menu
             }
             .focusable()
             .focusEffectDisabled()
@@ -194,7 +195,10 @@ private struct FolderColumn<Menu: View>: View {
                 }
             }
             .padding(6)
+            .frame(maxWidth: .infinity, alignment: .top)
         }
+        .contentShape(Rectangle())
+        .contextMenu { menu([], isCurrent) }        // empty space: New Folder, Paste (current column only)
         .overlay {
             if shown.isEmpty && !isCurrent { Text("Empty").font(.callout).foregroundStyle(.secondary) }
         }
