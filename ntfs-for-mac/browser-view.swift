@@ -35,7 +35,7 @@ struct BrowserView: View {
         .task { await browser.reload() }
         .onChange(of: sortOrder) { _, order in browser.sort = FileSort(order.first) }
         .confirmationDialog(deleteTitle, isPresented: $confirmDelete) {
-            Button("Delete", role: .destructive) { Task { await browser.deleteSelection() } }
+            Button("Delete", role: .destructive) { model.delete(browser.selectedItems, in: browser) }
         } message: {
             Text("The items are deleted permanently. This can’t be undone.")
         }

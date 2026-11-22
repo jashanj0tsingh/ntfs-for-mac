@@ -27,7 +27,7 @@ private struct TransferRow: View {
         TimelineView(.periodic(from: .now, by: 0.25)) { _ in
             let s = job.progress.snapshot
             let isCancelling = job.isActive && job.progress.isCancelled
-            let status = TransferStatus(s, isCancelling: isCancelling, bytes: Fmt.bytes, duration: Fmt.duration)
+            let status = TransferStatus(s, isCancelling: isCancelling, kind: job.kind, bytes: Fmt.bytes, duration: Fmt.duration)
             HStack(spacing: 16) {
                 ProgressRing(fraction: status.fraction, label: status.percent, state: s.state)
                     .frame(width: 58, height: 58)

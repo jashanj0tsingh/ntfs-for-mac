@@ -1,5 +1,27 @@
 import Foundation
 
+/// What a job in the transfer panel does, for how it's worded.
+public enum TransferKind: Equatable, Sendable {
+    case copy, compress, delete
+
+    /// "Copied 12 files", "Deleted 12 files".
+    var pastVerb: String {
+        switch self {
+        case .copy: "Copied"
+        case .compress: "Compressed"
+        case .delete: "Deleted"
+        }
+    }
+
+    var whileCancelling: String {
+        switch self {
+        case .copy: "Finishing the current chunk and removing the partial file"
+        case .compress: "Removing the partial archive"
+        case .delete: "Stopping after the current file"
+        }
+    }
+}
+
 /// What the transfer panel shows for one copy. Formatting is injected so the app can use the system's
 /// byte and duration styles.
 public struct TransferStatus: Equatable {
@@ -13,7 +35,7 @@ public struct TransferStatus: Equatable {
     /// The file being written, shown on its own line so a long or slow file is visible.
     public var currentItem: String?
 
-    public init(_ s: TransferProgress.Snapshot, isCancelling: Bool,
+    public init(_ s: TransferProgress.Snapshot, isCancelling: Bool, kind: TransferKind = .copy,
                 bytes: (Int64) -> String, duration: (TimeInterval) -> String) {
         let copied = "\(s.completedFiles) files (\(bytes(s.completedBytes)))"
         let rate = s.bytesPerSecond > 0 ? "\(bytes(Int64(s.bytesPerSecond)))/s" : nil
@@ -27,16 +49,16 @@ public struct TransferStatus: Equatable {
         case .failed(let message):
             headline = "Failed"; fraction = s.fractionCompleted; detail = message
         case .cancelled:
-            headline = "Cancelled after \(duration(s.elapsed))"; fraction = s.fractionCompleted; detail = "Copied \(copied) before stopping"
+            headline = "Cancelled after \(duration(s.elapsed))"; fraction = s.fractionCompleted; detail = "\(kind.pastVerb) \(copied) before stopping"
         case .finished:
-            headline = "Done in \(duration(s.elapsed))"; fraction = 1; self.percent = "100%"; detail = "Copied \(copied)"
+            headline = "Done in \(duration(s.elapsed))"; fraction = 1; self.percent = "100%"; detail = "\(kind.pastVerb) \(copied)"
         case .running where isCancelling:
             headline = "Cancelling…"; fraction = s.fractionCompleted
-            detail = "Finishing the current chunk and removing the partial file"
+            detail = kind.whileCancelling
         case .running where s.isScanning:
             headline = "Scanning · \(elapsed)"; fraction = nil; self.percent = nil
             detail = (["Found \(s.totalFiles) files (\(bytes(s.totalBytes)))",
-                       "copied \(s.completedFiles) (\(bytes(s.completedBytes)))"] + [rate].compactMap { $0 })
+                       "\(kind.pastVerb.lowercased()) \(s.completedFiles) (\(bytes(s.completedBytes)))"] + [rate].compactMap { $0 })
                 .joined(separator: " · ")
             currentItem = s.currentName.isEmpty ? nil : s.currentName
         case .running:

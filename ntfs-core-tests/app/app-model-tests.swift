@@ -673,6 +673,41 @@ final class AppModelTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: home.path + "/ro.txt.zip"))
     }
 
+    func test_deleteRunsAsAJobWithProgressAndTheFolderUpdates() async throws {
+        let sut = makeSUT(externals: [])
+        await sut.refresh()
+        let mac = try XCTUnwrap(sut.browser(for: sut.drives[0]))
+        let name = "Doomed-\(UUID().uuidString.prefix(6))"
+        let folder = home.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("In"), withIntermediateDirectories: true)
+        for i in 0..<5 { try Data(count: 10).write(to: folder.appendingPathComponent("In/f\(i)")) }
+        await mac.reload()
+        let item = try XCTUnwrap(mac.items.first { $0.name == name })
+
+        let job = try XCTUnwrap(sut.delete([item], in: mac))
+        XCTAssertEqual(job.title, "Deleting “\(name)”")
+        XCTAssertEqual(job.kind, .delete)
+        XCTAssertFalse(sut.canSkip(item, in: mac), "Skip in Current Copy is for copies")
+        await job.finished()
+
+        XCTAssertEqual(job.progress.snapshot.state, .finished)
+        XCTAssertEqual(job.progress.snapshot.completedFiles, 5)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        XCTAssertFalse(mac.items.contains { $0.name == name }, "gone from the list without a manual refresh")
+    }
+
+    func test_deleteOnAReadOnlyDriveSaysWhy() async throws {
+        let sut = makeSUT(externals: [])
+        await sut.refresh()
+        try Data("x".utf8).write(to: home.appendingPathComponent("keep.txt"))
+        let readOnly = BrowserModel(store: LocalFileStore(isWritable: false), rootPath: home.path, rootName: "RO")
+        await readOnly.reload()
+        let item = try XCTUnwrap(readOnly.items.first { $0.name == "keep.txt" })
+        XCTAssertNil(sut.delete([item], in: readOnly))
+        XCTAssertEqual(sut.errorMessage, TransferError.destinationReadOnly.localizedDescription)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: home.path + "/keep.txt"))
+    }
+
     func test_doesNotLeak() async {
         let sut = makeSUT(externals: [])
         await sut.refresh()

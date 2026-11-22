@@ -16,13 +16,16 @@ public final class TransferJob: Identifiable {
     /// Where it writes: the destination store's id and the folder it copies into (for blocking Rename).
     let destinationStoreID: String
     let destinationDirectory: String
+    /// Copy, compress or delete: how the panel words it, and whether Skip in Current Copy applies.
+    public let kind: TransferKind
     public internal(set) var isActive = true
     @ObservationIgnored var task: Task<Void, Never>?
 
     init(title: String, driveIDs: Set<String>, sourceStoreID: String = "", sourcePaths: [String] = [],
-         destinationStoreID: String = "", destinationDirectory: String = "", progress: TransferProgress = TransferProgress()) {
+         destinationStoreID: String = "", destinationDirectory: String = "", kind: TransferKind = .copy,
+         progress: TransferProgress = TransferProgress()) {
         self.title = title; self.driveIDs = driveIDs; self.sourceStoreID = sourceStoreID; self.sourcePaths = sourcePaths
-        self.destinationStoreID = destinationStoreID; self.destinationDirectory = destinationDirectory
+        self.destinationStoreID = destinationStoreID; self.destinationDirectory = destinationDirectory; self.kind = kind
         self.progress = progress
     }
 
@@ -333,8 +336,24 @@ public final class AppModel {
         let zip = ZipArchiver.archivePath(for: sources, on: store)
         let what = items.count == 1 ? "“\(items[0].name)”" : "\(items.count) items"
         return startJob(sources: sources, from: store, into: (zip as NSString).deletingLastPathComponent, on: store,
-                        title: "Compressing \(what)") { progress in
+                        title: "Compressing \(what)", kind: .compress) { progress in
             try ZipArchiver.run(sources: sources, from: store, to: zip, on: store, progress: progress)
+        }
+    }
+
+    /// Deletes `items` (all in one folder of `browser`) as a job in the transfer panel, so a big delete shows its
+    /// progress and can be stopped. The folder re-lists as items go.
+    @discardableResult
+    public func delete(_ items: [FileItem], in browser: BrowserModel) -> TransferJob? {
+        guard !items.isEmpty else { return nil }
+        guard browser.isWritable else { errorMessage = TransferError.destinationReadOnly.localizedDescription; return nil }
+        let store = browser.store
+        let paths = items.map(\.path)
+        let what = items.count == 1 ? "“\(items[0].name)”" : "\(items.count) items"
+        browser.selection = []
+        return startJob(sources: paths, from: store, into: (paths[0] as NSString).deletingLastPathComponent, on: store,
+                        title: "Deleting \(what)", kind: .delete) { progress in
+            try Deleter.run(paths: paths, in: store, progress: progress)
         }
     }
 
@@ -355,11 +374,12 @@ public final class AppModel {
     /// Runs `run` (a copy, or a compress) as a job in the transfer panel: off the main actor, with the folder it
     /// writes into re-listed as it goes and the drives' free space kept current.
     private func startJob(sources: [String], from source: FileStore, into directory: String, on destination: FileStore,
-                          title: String, run: @escaping @Sendable (TransferProgress) throws -> Void) -> TransferJob {
+                          title: String, kind: TransferKind = .copy,
+                          run: @escaping @Sendable (TransferProgress) throws -> Void) -> TransferJob {
         let job = TransferJob(title: title,
                               driveIDs: driveIDs(of: source, paths: sources).union(driveIDs(of: destination, paths: [directory])),
                               sourceStoreID: source.id, sourcePaths: sources,
-                              destinationStoreID: destination.id, destinationDirectory: directory)
+                              destinationStoreID: destination.id, destinationDirectory: directory, kind: kind)
         transfers.append(job)
         let progress = job.progress
         let metrics = TransferMetricsLog(log: log, interval: logInterval, source: source, destination: destination)
@@ -432,7 +452,7 @@ public final class AppModel {
     private func copyAhead(of item: FileItem, in browser: BrowserModel) -> TransferJob? {
         let url = URL(fileURLWithPath: item.path)
         return transfers.first { job in
-            job.isActive && job.sourceStoreID == browser.store.id && !job.progress.isCancelled
+            job.isActive && job.kind == .copy && job.sourceStoreID == browser.store.id && !job.progress.isCancelled
                 && job.sourcePaths.contains { Breadcrumbs.isInside(url, root: URL(fileURLWithPath: $0)) }
                 && !job.progress.hasStarted(item.path) && !job.progress.isSkipped(item.path)
         }
