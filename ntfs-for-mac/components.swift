@@ -144,7 +144,7 @@ struct CapacityBar: View {
             ZStack(alignment: .leading) {
                 Capsule().fill(palette.separator.color)
                 Capsule()
-                    .fill(palette.accent.color)       // one colour, one meaning: the accent
+                    .fill(LinearGradient(colors: [palette.accent.color, palette.accentSecondary.color], startPoint: .leading, endPoint: .trailing))
                     .frame(width: max(height, geo.size.width * min(max(used, 0), 1)))
             }
         }

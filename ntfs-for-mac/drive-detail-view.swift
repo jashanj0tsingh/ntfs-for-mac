@@ -1,8 +1,8 @@
 import SwiftUI
 import NTFSCore
 
-/// A drive: a slim strip with its format, state and capacity, then its folders. The drive's actions (Enable
-/// Writing, Eject) live in the toolbar and the File menu; the inspector is a column beside all of it.
+/// A drive: a header card with its name, format, state, capacity and actions, then its folders. The inspector is
+/// a column beside all of it.
 struct DriveDetailView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var palette
@@ -12,6 +12,8 @@ struct DriveDetailView: View {
     var body: some View {
         VStack(spacing: 0) {
             DriveHeader(drive: drive)
+                .padding([.horizontal, .top], 16)
+                .padding(.bottom, 10)
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -27,7 +29,9 @@ struct DriveDetailView: View {
             }
             .inspectorColumnWidth(min: 240, ideal: 280, max: 360)
         }
-        .toolbar { driveActions }
+        // The header names the drive; showing it in the toolbar too repeats it (Apple HIG: leave a redundant title
+        // area empty). The window keeps its title for the Window menu and Mission Control.
+        .toolbar(removing: .title)
         .focusedSceneValue(\.inspectorShown, $showInspector)
         .animation(.easeOut(duration: 0.2), value: model.activity(for: drive))
         .navigationTitle(drive.name)
@@ -78,35 +82,6 @@ struct DriveDetailView: View {
                     }
                     .controlSize(.large)
                 }
-            }
-        }
-    }
-
-    /// The drive's primary action on its own, then Eject at the far trailing end, so Eject stays put whether or not
-    /// the drive needs Enable Writing: only an NTFS drive macOS can't write to does (exFAT, FAT32 and the like are
-    /// writable already). While writing, Finish Writing takes its place.
-    @ToolbarContentBuilder private var driveActions: some ToolbarContent {
-        if drive.kind == .external {
-            if model.isWriting(drive) || drive.needsWriteEnable {
-                ToolbarItem(placement: .primaryAction) {
-                    if model.isWriting(drive) {
-                        Button { Task { await model.finishWriting(drive) } } label: { Label("Finish Writing", systemImage: "checkmark") }
-                            .labelStyle(.titleAndIcon)
-                            .help("Save changes and hand the drive back to Finder")
-                            .disabled(model.activity(for: drive) != .idle)
-                    } else {
-                        Button { Task { await model.enableWriting(drive) } } label: { Label("Enable Writing", systemImage: "pencil") }
-                            .labelStyle(.titleAndIcon)
-                            .help("macOS asks for an administrator password; the drive leaves Finder until you finish")
-                            .disabled(model.activity(for: drive) != .idle)
-                    }
-                }
-                ToolbarSpacer(.fixed, placement: .primaryAction)
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button { Task { await model.eject(drive) } } label: { Label("Eject", systemImage: "eject") }
-                    .help("Eject “\(drive.name)”")
-                    .disabled(model.activity(for: drive) != .idle)
             }
         }
     }
@@ -172,77 +147,70 @@ private struct DriveHeader: View {
 
     var body: some View {
         Card {
-            HStack(alignment: .center, spacing: 14) {
+            HStack(alignment: .top, spacing: 14) {
                 Image(systemName: drive.symbol)
-                    .font(.system(size: 24))
+                    .font(.system(size: 26, weight: .light))
                     .foregroundStyle(palette.accent.color)
-                    .frame(width: 48, height: 48)
+                    .frame(width: 50, height: 50)
                     .background(palette.accent.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(info?.label.isEmpty == false ? info!.label : drive.name)
-                        .font(.title3.weight(.semibold))
-                        .lineLimit(1)
+                        .font(.title2.weight(.semibold))
+                        .fontDesign(.rounded)
                     HStack(spacing: 6) {
                         Badge(text: drive.fileSystem.displayName, systemImage: "internaldrive", tint: palette.accent.color)
-                        if let bus = drive.busProtocol {
-                            Badge(text: bus, systemImage: "cable.connector", tint: palette.secondaryText.color)
-                        }
-                        stateBadge
+                        if let bus = drive.busProtocol { Badge(text: bus, systemImage: "cable.connector", tint: palette.secondaryText.color) }
+                        statusBadge
                     }
                 }
-                Spacer(minLength: 0)
+                Spacer()
+                actions
             }
             if let usage = model.usage(for: drive) {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 6) {
                     CapacityBar(used: usage.fraction, height: 8)
-                    HStack(alignment: .firstTextBaseline, spacing: 28) {
-                        Metric(label: "Used", value: Fmt.bytes(usage.used), dot: palette.accent.color)
-                        Metric(label: "Available", value: Fmt.bytes(usage.free), dot: palette.separator.color)
-                        Metric(label: "Total", value: Fmt.bytes(usage.total))
-                        Spacer(minLength: 0)
+                    HStack {
+                        Text("\(Fmt.bytes(usage.used)) used of \(Fmt.bytes(usage.total))")
+                        Spacer()
+                        Text("\(Fmt.bytes(usage.free)) free")
                     }
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(palette.secondaryText.color)
                 }
             }
         }
-        .padding([.horizontal, .top], 16)
-        .padding(.bottom, 12)
     }
 
-    @ViewBuilder private var stateBadge: some View {
-        if let info, info.isReadOnly, info.wasDirty {
-            Badge(text: "Windows hibernated — read-only", systemImage: "exclamationmark.triangle.fill", tint: palette.warning.color)
-        } else if drive.kind == .external {
-            if (model.isWriting(drive) || drive.isWritable) && info?.isReadOnly != true {
-                Badge(text: "Read & Write", systemImage: "checkmark.circle.fill", tint: palette.success.color)
-            } else {
-                Badge(text: "Read-only", systemImage: "lock.fill", tint: palette.warning.color)
-            }
+    @ViewBuilder private var statusBadge: some View {
+        if let info, info.isReadOnly {
+            Badge(text: info.wasDirty ? "Windows hibernated — read-only" : "Read-only", systemImage: "exclamationmark.triangle.fill", tint: palette.warning.color)
+        } else if model.isWriting(drive) || drive.isWritable {
+            Badge(text: "Writable", systemImage: "checkmark.circle.fill", tint: palette.success.color)
+        } else {
+            Badge(text: "Read-only", systemImage: "lock.fill", tint: palette.warning.color)
         }
     }
-}
 
-/// One figure under the capacity bar: a small label over a large number, with the bar colour it stands for.
-private struct Metric: View {
-    @Environment(\.palette) private var palette
-    let label: String
-    let value: String
-    var dot: Color?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 5) {
-                if let dot { Circle().fill(dot).frame(width: 7, height: 7) }
-                Text(label.uppercased())
-                    .font(.caption.weight(.semibold))
-                    .tracking(0.6)
-                    .foregroundStyle(palette.secondaryText.color)
+    @ViewBuilder private var actions: some View {
+        if drive.kind == .external {
+            HStack(spacing: 8) {
+                if model.isWriting(drive) || drive.needsWriteEnable {
+                    if model.isWriting(drive) {
+                        Button { Task { await model.finishWriting(drive) } } label: { Label("Finish Writing", systemImage: "checkmark") }
+                            .buttonStyle(.glass)
+                            .help("Flush changes and hand the drive back to Finder")
+                    } else {
+                        Button { Task { await model.enableWriting(drive) } } label: { Label("Enable Writing", systemImage: "pencil") }
+                            .buttonStyle(.glassProminent)
+                            .help("macOS asks for an administrator password; the drive leaves Finder until you finish")
+                    }
+                }
+                Button { Task { await model.eject(drive) } } label: { Image(systemName: "eject.fill") }
+                    .buttonStyle(.glass)
+                    .help("Eject")
             }
-            Text(value)
-                .font(.title3.weight(.semibold))
-                .monospacedDigit()
-                .contentTransition(.numericText())
+            .controlSize(.large)
+            .disabled(model.activity(for: drive) != .idle)
         }
-        .accessibilityElement(children: .combine)
     }
 }
