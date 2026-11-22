@@ -235,6 +235,9 @@ struct BrowserView: View {
                 .disabled(!browser.canGoBack)
             Button { Task { await browser.goForward() } } label: { Label("Forward", systemImage: "chevron.right") }
                 .disabled(!browser.canGoForward)
+            Button { Task { await browser.goUp() } } label: { Label("Enclosing Folder", systemImage: "arrow.up") }
+                .help("Go up to the enclosing folder (⌘↑)")
+                .disabled(!browser.canGoUp)
         }
         ToolbarItem {
             Picker("View", selection: $style) {
