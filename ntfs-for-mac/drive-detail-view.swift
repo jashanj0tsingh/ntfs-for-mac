@@ -12,7 +12,6 @@ struct DriveDetailView: View {
     var body: some View {
         VStack(spacing: 0) {
             DriveHeader(drive: drive)
-            Divider()
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -172,48 +171,78 @@ private struct DriveHeader: View {
     private var info: NTFSVolumeInfo? { model.volumeInfo(for: drive) }
 
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            Image(systemName: drive.symbol)
-                .font(.title2)
-                .foregroundStyle(palette.accent.color)
-                .frame(width: 28)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 7) {
-                HStack(spacing: 10) {
-                    Text(details).foregroundStyle(palette.secondaryText.color)
-                    state
-                    Spacer(minLength: 12)
-                    if let usage = model.usage(for: drive) {
-                        Text("\(Fmt.bytes(usage.used)) used of \(Fmt.bytes(usage.total)) · \(Fmt.bytes(usage.free)) available")
-                            .monospacedDigit()
-                            .foregroundStyle(palette.secondaryText.color)
-                            .lineLimit(1)
+        Card {
+            HStack(alignment: .center, spacing: 14) {
+                Image(systemName: drive.symbol)
+                    .font(.system(size: 24))
+                    .foregroundStyle(palette.accent.color)
+                    .frame(width: 48, height: 48)
+                    .background(palette.accent.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(info?.label.isEmpty == false ? info!.label : drive.name)
+                        .font(.title3.weight(.semibold))
+                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        Badge(text: drive.fileSystem.displayName, systemImage: "internaldrive", tint: palette.accent.color)
+                        if let bus = drive.busProtocol {
+                            Badge(text: bus, systemImage: "cable.connector", tint: palette.secondaryText.color)
+                        }
+                        stateBadge
                     }
                 }
-                .font(.callout)
-                if let usage = model.usage(for: drive) { CapacityBar(used: usage.fraction, height: 6) }
+                Spacer(minLength: 0)
+            }
+            if let usage = model.usage(for: drive) {
+                VStack(alignment: .leading, spacing: 10) {
+                    CapacityBar(used: usage.fraction, height: 8)
+                    HStack(alignment: .firstTextBaseline, spacing: 28) {
+                        Metric(label: "Used", value: Fmt.bytes(usage.used), dot: palette.accent.color)
+                        Metric(label: "Available", value: Fmt.bytes(usage.free), dot: palette.separator.color)
+                        Metric(label: "Total", value: Fmt.bytes(usage.total))
+                        Spacer(minLength: 0)
+                    }
+                }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding([.horizontal, .top], 16)
+        .padding(.bottom, 12)
     }
 
-    /// "NTFS · USB"
-    private var details: String {
-        ([drive.fileSystem.displayName] + (drive.busProtocol.map { [$0] } ?? [])).joined(separator: " · ")
-    }
-
-    /// Read-only is a state, not a problem, so it's quiet; only a hibernated Windows drive gets the warning colour.
-    @ViewBuilder private var state: some View {
+    @ViewBuilder private var stateBadge: some View {
         if let info, info.isReadOnly, info.wasDirty {
-            Label("Windows hibernated — read-only", systemImage: "exclamationmark.triangle.fill")
-                .foregroundStyle(palette.warning.color)
+            Badge(text: "Windows hibernated — read-only", systemImage: "exclamationmark.triangle.fill", tint: palette.warning.color)
         } else if drive.kind == .external {
             if (model.isWriting(drive) || drive.isWritable) && info?.isReadOnly != true {
-                Label("Read & Write", systemImage: "pencil").foregroundStyle(palette.success.color)
+                Badge(text: "Read & Write", systemImage: "checkmark.circle.fill", tint: palette.success.color)
             } else {
-                Label("Read-only", systemImage: "lock.fill").foregroundStyle(palette.secondaryText.color)
+                Badge(text: "Read-only", systemImage: "lock.fill", tint: palette.warning.color)
             }
         }
+    }
+}
+
+/// One figure under the capacity bar: a small label over a large number, with the bar colour it stands for.
+private struct Metric: View {
+    @Environment(\.palette) private var palette
+    let label: String
+    let value: String
+    var dot: Color?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 5) {
+                if let dot { Circle().fill(dot).frame(width: 7, height: 7) }
+                Text(label.uppercased())
+                    .font(.caption.weight(.semibold))
+                    .tracking(0.6)
+                    .foregroundStyle(palette.secondaryText.color)
+            }
+            Text(value)
+                .font(.title3.weight(.semibold))
+                .monospacedDigit()
+                .contentTransition(.numericText())
+        }
+        .accessibilityElement(children: .combine)
     }
 }
