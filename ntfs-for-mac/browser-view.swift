@@ -167,9 +167,9 @@ struct BrowserView: View {
         }
         if !items.isEmpty {
             Button("Copy") { model.copy(items, from: browser) }
-            if browser.isWritable {
-                Button(Self.compressTitle(items)) { model.compress(items, in: browser) }
-            }
+            // Dim, don't hide: on a read-only drive it's there but greyed, so it's clear it exists.
+            Button(Self.compressTitle(items)) { model.compress(items, in: browser) }
+                .disabled(!browser.isWritable)
         }
         // Only while a copy that includes these items hasn't reached them yet.
         let skippable = items.filter { model.canSkip($0, in: browser) }
