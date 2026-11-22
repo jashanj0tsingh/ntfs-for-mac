@@ -19,6 +19,16 @@ final class TransferSkipTests: XCTestCase {
         XCTAssertFalse(progress.hasStarted("/V/A/b"))
     }
 
+    /// A copy can reach tens of thousands of paths; an ended one (kept on screen) mustn't hold on to them.
+    func test_anEndedCopyDropsItsRecordOfReachedPaths() {
+        let progress = TransferProgress()
+        progress.begin(totalBytes: 0, totalFiles: 0)
+        XCTAssertTrue(progress.reach("/V/A"))
+        progress.end(.finished)
+        XCTAssertFalse(progress.hasStarted("/V/A"))
+        XCTAssertEqual(progress.snapshot.state, .finished)
+    }
+
     func test_plannerLeavesOutWhatIsSkipped() throws {
         let root = try makeTemporaryDirectory()
         try FileManager.default.createDirectory(at: root.appendingPathComponent("Photos/Nested"), withIntermediateDirectories: true)

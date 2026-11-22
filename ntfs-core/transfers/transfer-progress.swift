@@ -100,7 +100,7 @@ public final class TransferProgress: Sendable {
         }
     }
 
-    /// True once the copy has reached `sourcePath` (created the folder or started the file).
+    /// True once the copy has reached `sourcePath` (created the folder or started the file). Only while it runs.
     public func hasStarted(_ sourcePath: String) -> Bool { inner.withLock { $0.reached.contains(sourcePath) } }
 
     /// The copy is about to take `sourcePath`: returns false if it was skipped, otherwise marks it as reached
@@ -194,9 +194,11 @@ public final class TransferProgress: Sendable {
 
     func finishFile() { update { s, _, _ in s.completedFiles += 1 } }
 
+    /// Ends the copy. Its record of reached paths goes too: it's only needed while the copy runs, and an ended
+    /// copy may stay on screen for a while.
     func end(_ state: State) {
         let now = clock()
-        update { s, _, inner in inner.endedAt = now; s.state = state }
+        update { s, _, inner in inner.endedAt = now; s.state = state; inner.reached = [] }
     }
 
     /// Applies a change, then works out the totals and time estimate again.

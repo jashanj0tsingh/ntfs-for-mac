@@ -1,7 +1,8 @@
 import Foundation
 import Synchronization
 
-/// A copy in flight (or failed and awaiting dismissal).
+/// A copy on screen: running, or ended. A finished or cancelled copy goes away after a while; a failed one stays
+/// until the user dismisses it.
 @MainActor
 @Observable
 public final class TransferJob: Identifiable {
@@ -76,20 +77,27 @@ public final class AppModel {
     @ObservationIgnored private let logInterval: TimeInterval
     @ObservationIgnored private let liveRefreshInterval: Duration
     @ObservationIgnored private let volumes: VolumeProbing
+    @ObservationIgnored private let endedCopyLingers: Duration
     @ObservationIgnored private var browsers: [String: BrowserModel] = [:]
     @ObservationIgnored private var clipboard: (store: FileStore, paths: [String], changeCount: Int)?
 
     /// `logInterval`: seconds between heartbeat lines while a copy runs. `liveRefreshInterval`: how often a folder
     /// being copied into is re-listed (and the free space of the drives it uses re-read), so the window follows the
-    /// copy. `volumes` reads free space of drives macOS has mounted.
+    /// copy. `volumes` reads free space of drives macOS has mounted. `endedCopyLingers`: how long a finished or
+    /// cancelled copy stays on screen.
     public init(drives: DriveListing = DriveService(), sessions: WriteSessionManager = WriteSessionManager(),
                 pasteboard: PasteboardClient = SystemPasteboard(), previews: PreviewStager = PreviewStager(),
                 log: TransferLogging = SystemTransferLog(), logInterval: TimeInterval = 5,
-                liveRefreshInterval: Duration = .seconds(2), volumes: VolumeProbing = StatfsVolumeProbe()) {
+                liveRefreshInterval: Duration = .seconds(2), volumes: VolumeProbing = StatfsVolumeProbe(),
+                endedCopyLingers: Duration = AppModel.endedJobStays) {
         self.driveListing = drives; self.sessions = sessions; self.pasteboard = pasteboard; self.previews = previews
         self.log = log; self.logInterval = logInterval; self.liveRefreshInterval = liveRefreshInterval
-        self.volumes = volumes
+        self.volumes = volumes; self.endedCopyLingers = endedCopyLingers
     }
+
+    /// How long a finished or cancelled job stays in the panel before it goes by itself (a failed one stays until
+    /// dismissed).
+    public static let endedJobStays: Duration = .seconds(60)
 
     public var selectedDrive: Drive? { drives.first { $0.id == selectedDriveID } }
 
@@ -113,7 +121,7 @@ public final class AppModel {
             if driveListing.isAttached(drive) {
                 externals.append(drive)
             } else {
-                for job in transfers where job.driveIDs.contains(drive.id) { job.cancel() }
+                for job in transfers where job.isActive && job.driveIDs.contains(drive.id) { job.cancel() }
                 sessions.discard(drive.id)    // unplugged mid-session
                 writingDriveIDs.remove(drive.id)
             }
@@ -252,7 +260,7 @@ public final class AppModel {
         await refresh()
     }
 
-    public func cancelAllTransfers() { for job in transfers { job.cancel() } }
+    public func cancelAllTransfers() { for job in transfers where job.isActive { job.cancel() } }
 
     /// True once every copy has ended and released its files. Thread-safe state only — safe to poll
     /// from a run-loop timer while AppKit waits to terminate (the main queue may be blocked then).
@@ -386,16 +394,14 @@ public final class AppModel {
         metrics.start(items: sources.count, progress: progress)
         // The copy starts right away on its own thread — it must never wait for the main actor
         // (which may be busy, or blocked while AppKit waits to terminate).
-        let work = Task.detached(priority: .userInitiated) { () -> Error? in
+        let work = Task.detached(priority: .userInitiated) {
             defer { metrics.finish(progress) }
             do {
                 try run(progress)
-                return nil
             } catch {
                 if progress.snapshot.state == .pending {
                     progress.end(error as? TransferError == .cancelled ? .cancelled : .failed(error.localizedDescription))
                 }
-                return error
             }
         }
         let interval = liveRefreshInterval
@@ -410,10 +416,11 @@ public final class AppModel {
                     await self.refreshUsage(of: job.driveIDs)
                 }
             }
-            _ = await work.value
+            await work.value
             liveRefresh.cancel()
-            job.isActive = false                    // the result stays on screen until the user dismisses it
+            job.isActive = false
             guard let self else { return }
+            self.dismissLater(job)
             await self.reloadBrowsers(on: destination, under: directory)
             await self.refreshUsage(of: job.driveIDs)
         }
@@ -493,6 +500,23 @@ public final class AppModel {
 
     public func dismiss(_ job: TransferJob) {
         transfers.removeAll { $0 === job }
+    }
+
+    /// Copies that have ended and are still on screen.
+    public var endedTransferCount: Int { transfers.count { !$0.isActive } }
+
+    /// Clears every ended copy off the screen; running ones stay.
+    public func dismissEnded() {
+        transfers.removeAll { !$0.isActive }
+    }
+
+    /// A finished or cancelled copy shows its result for a while, then goes; a failed one waits for the user.
+    private func dismissLater(_ job: TransferJob) {
+        if case .failed = job.progress.snapshot.state { return }
+        Task { [weak self, endedCopyLingers] in
+            try? await Task.sleep(for: endedCopyLingers)
+            self?.dismiss(job)
+        }
     }
 
     // MARK: Inspector & preview
