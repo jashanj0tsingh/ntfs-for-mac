@@ -618,8 +618,19 @@ final class AppModelTests: XCTestCase {
         XCTAssertTrue(sut.transfers.isEmpty)
     }
 
-    func test_aFinishedJobStaysAMinuteByDefault() {
-        XCTAssertEqual(AppModel.endedJobStays, .seconds(60))
+    func test_aFinishedJobStaysHalfAMinuteByDefault() {
+        XCTAssertEqual(AppModel.endedJobStays, .seconds(30))
+    }
+
+    /// The panel is a stack: the job started last is on top.
+    func test_theNewestJobIsFirst() async throws {
+        let sut = makeSUT(endedCopyLingers: .seconds(60))
+        await sut.refresh()
+        let first = sut.startTransfer(sources: ["/nope/\(UUID())"], from: LocalFileStore(), into: home.path, on: LocalFileStore(), title: "first")
+        let second = sut.startTransfer(sources: ["/nope/\(UUID())"], from: LocalFileStore(), into: home.path, on: LocalFileStore(), title: "second")
+        XCTAssertTrue(sut.transfers.first === second)
+        XCTAssertTrue(sut.transfers.last === first)
+        await first.finished(); await second.finished()
     }
 
     func test_aFinishedOrCancelledCopyStaysAWhileThenGoesAway() async throws {

@@ -97,7 +97,7 @@ public final class AppModel {
 
     /// How long a finished or cancelled job stays in the panel before it goes by itself (a failed one stays until
     /// dismissed).
-    public static let endedJobStays: Duration = .seconds(60)
+    public static let endedJobStays: Duration = .seconds(30)
 
     public var selectedDrive: Drive? { drives.first { $0.id == selectedDriveID } }
 
@@ -388,7 +388,7 @@ public final class AppModel {
                               driveIDs: driveIDs(of: source, paths: sources).union(driveIDs(of: destination, paths: [directory])),
                               sourceStoreID: source.id, sourcePaths: sources,
                               destinationStoreID: destination.id, destinationDirectory: directory, kind: kind)
-        transfers.append(job)
+        transfers.insert(job, at: 0)        // a stack: the newest on top
         let progress = job.progress
         let metrics = TransferMetricsLog(log: log, interval: logInterval, source: source, destination: destination)
         metrics.start(items: sources.count, progress: progress)
@@ -560,7 +560,7 @@ public final class AppModel {
         case "failed": progress.end(.failed("The destination drive is full.")); job.isActive = false
         default: break
         }
-        transfers.append(job)
+        transfers.insert(job, at: 0)        // a stack: the newest on top
     }
     #endif
 }
