@@ -42,7 +42,7 @@ public struct ThemePalette: Hashable, Sendable {
 private func hex(_ s: String) -> RGBA { RGBA(hex: s)! }
 
 public enum AppTheme: String, CaseIterable, Identifiable, Sendable {
-    case system, light, dark, dracula
+    case system, light, dark
 
     public var id: String { rawValue }
 
@@ -51,7 +51,6 @@ public enum AppTheme: String, CaseIterable, Identifiable, Sendable {
         case .system: "System"
         case .light: "Light"
         case .dark: "Dark"
-        case .dracula: "Dracula"
         }
     }
 
@@ -60,7 +59,7 @@ public enum AppTheme: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .system: nil
         case .light: .light
-        case .dark, .dracula: .dark
+        case .dark: .dark
         }
     }
 
@@ -71,7 +70,6 @@ public enum AppTheme: String, CaseIterable, Identifiable, Sendable {
         case .system: systemScheme == .dark ? Self.darkPalette : Self.lightPalette
         case .light: Self.lightPalette
         case .dark: Self.darkPalette
-        case .dracula: Self.draculaPalette
         }
     }
 
@@ -89,15 +87,6 @@ public enum AppTheme: String, CaseIterable, Identifiable, Sendable {
         text: hex("#F1EFF8"), secondaryText: hex("#9A97AD"),
         accent: hex("#A48BFF"), accentSecondary: hex("#FF7AB6"),
         success: hex("#3DDC97"), warning: hex("#FFB454"), danger: hex("#FF6B6B"))
-
-    /// https://draculatheme.com/contribute — official palette, except secondary text and red: Dracula's comment
-    /// (#6272A4) and red (#FF5555) are too dim for small text (Apple asks 4.5:1), so they're lifted in the same hue.
-    static let draculaPalette = ThemePalette(
-        background: hex("#282A36"), surface: hex("#343746"), sidebar: hex("#21222C"),
-        selection: hex("#44475A"), separator: hex("#44475A"),
-        text: hex("#F8F8F2"), secondaryText: hex("#9AA5CE"),
-        accent: hex("#BD93F9"), accentSecondary: hex("#FF79C6"),
-        success: hex("#50FA7B"), warning: hex("#FFB86C"), danger: hex("#FF7A7A"))
 }
 
 /// The user's theme choice, persisted.

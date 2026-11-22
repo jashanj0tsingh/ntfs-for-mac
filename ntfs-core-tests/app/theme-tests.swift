@@ -10,20 +10,8 @@ final class ThemeTests: XCTestCase {
         XCTAssertNil(RGBA(hex: "zzzzzz"))
     }
 
-    /// The official palette, except comment and red, lifted in the same hue to reach Apple's 4.5:1 for small text.
-    func test_draculaUsesTheOfficialPaletteMadeReadable() {
-        let p = AppTheme.dracula.palette
-        XCTAssertEqual(p.background, RGBA(hex: "#282A36"))
-        XCTAssertEqual(p.surface, RGBA(hex: "#343746"))
-        XCTAssertEqual(p.selection, RGBA(hex: "#44475A"))
-        XCTAssertEqual(p.text, RGBA(hex: "#F8F8F2"))
-        XCTAssertEqual(p.secondaryText, RGBA(hex: "#9AA5CE"))   // official comment: #6272A4
-        XCTAssertEqual(p.accent, RGBA(hex: "#BD93F9"))
-        XCTAssertEqual(p.accentSecondary, RGBA(hex: "#FF79C6"))
-        XCTAssertEqual(p.success, RGBA(hex: "#50FA7B"))
-        XCTAssertEqual(p.warning, RGBA(hex: "#FFB86C"))
-        XCTAssertEqual(p.danger, RGBA(hex: "#FF7A7A"))          // official red: #FF5555
-        XCTAssertEqual(AppTheme.dracula.colorScheme, .dark)
+    func test_theThemesAreSystemLightAndDark() {
+        XCTAssertEqual(AppTheme.allCases, [.system, .light, .dark])
     }
 
     func test_colorSchemes() {
@@ -32,7 +20,6 @@ final class ThemeTests: XCTestCase {
         XCTAssertEqual(AppTheme.dark.colorScheme, .dark)
         XCTAssertEqual(AppTheme.system.palette(for: .dark), AppTheme.dark.palette)
         XCTAssertEqual(AppTheme.system.palette(for: .light), AppTheme.light.palette)
-        XCTAssertEqual(AppTheme.dracula.palette(for: .light), AppTheme.dracula.palette)
     }
 
     func test_everyThemeHasReadableText() {
@@ -65,9 +52,11 @@ final class ThemeTests: XCTestCase {
         let defaults = UserDefaults(suiteName: "theme-tests-\(UUID())")!
         let store = ThemeStore(defaults: defaults)
         XCTAssertEqual(store.theme, .system)
-        store.theme = .dracula
-        XCTAssertEqual(ThemeStore(defaults: defaults).theme, .dracula)
+        store.theme = .dark
+        XCTAssertEqual(ThemeStore(defaults: defaults).theme, .dark)
         defaults.set("bogus", forKey: ThemeStore.key)
+        XCTAssertEqual(ThemeStore(defaults: defaults).theme, .system)
+        defaults.set("dracula", forKey: ThemeStore.key)          // a theme that's gone falls back to System
         XCTAssertEqual(ThemeStore(defaults: defaults).theme, .system)
     }
 }

@@ -110,7 +110,7 @@ Time left uses the average speed since the first byte, so a run of tiny files do
 - **Compress** to a `.zip` beside the items, as Finder does, on the Mac or straight onto an NTFS drive (photos and
   videos are stored as they are, so they zip at copy speed)
 - The folder you're copying into **refreshes live** while the copy runs
-- **Themes**: System, Light, Dark and Dracula
+- **Themes**: System, Light and Dark
 
 ## Requirements
 
