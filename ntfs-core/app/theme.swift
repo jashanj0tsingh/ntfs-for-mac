@@ -81,7 +81,7 @@ public enum AppTheme: String, CaseIterable, Identifiable, Sendable {
         selection: hex("#E8E2FF"), separator: hex("#E4E1EE"),
         text: hex("#1B1A23"), secondaryText: hex("#6B6880"),
         accent: hex("#6E4BFF"), accentSecondary: hex("#E2458F"),
-        success: hex("#1F9D61"), warning: hex("#B86E00"), danger: hex("#D93D4B"))
+        success: hex("#167A4B"), warning: hex("#9A5B00"), danger: hex("#C8303F"))
 
     static let darkPalette = ThemePalette(
         background: hex("#14131A"), surface: hex("#1D1C25"), sidebar: hex("#18171F"),
@@ -90,13 +90,14 @@ public enum AppTheme: String, CaseIterable, Identifiable, Sendable {
         accent: hex("#A48BFF"), accentSecondary: hex("#FF7AB6"),
         success: hex("#3DDC97"), warning: hex("#FFB454"), danger: hex("#FF6B6B"))
 
-    /// https://draculatheme.com/contribute — official palette.
+    /// https://draculatheme.com/contribute — official palette, except secondary text and red: Dracula's comment
+    /// (#6272A4) and red (#FF5555) are too dim for small text (Apple asks 4.5:1), so they're lifted in the same hue.
     static let draculaPalette = ThemePalette(
         background: hex("#282A36"), surface: hex("#343746"), sidebar: hex("#21222C"),
         selection: hex("#44475A"), separator: hex("#44475A"),
-        text: hex("#F8F8F2"), secondaryText: hex("#6272A4"),
+        text: hex("#F8F8F2"), secondaryText: hex("#9AA5CE"),
         accent: hex("#BD93F9"), accentSecondary: hex("#FF79C6"),
-        success: hex("#50FA7B"), warning: hex("#FFB86C"), danger: hex("#FF5555"))
+        success: hex("#50FA7B"), warning: hex("#FFB86C"), danger: hex("#FF7A7A"))
 }
 
 /// The user's theme choice, persisted.
