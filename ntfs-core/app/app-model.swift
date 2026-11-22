@@ -322,6 +322,22 @@ public final class AppModel {
                              title: title(count: urls.count, into: browser))
     }
 
+    /// Compress: zips `items` (all in one folder of `browser`) into "Name.zip", or "Archive.zip" for several,
+    /// beside them, as Finder does. Runs in the transfer panel like a copy.
+    @discardableResult
+    public func compress(_ items: [FileItem], in browser: BrowserModel) -> TransferJob? {
+        guard !items.isEmpty else { return nil }
+        guard browser.isWritable else { errorMessage = TransferError.destinationReadOnly.localizedDescription; return nil }
+        let store = browser.store
+        let sources = items.map(\.path)
+        let zip = ZipArchiver.archivePath(for: sources, on: store)
+        let what = items.count == 1 ? "“\(items[0].name)”" : "\(items.count) items"
+        return startJob(sources: sources, from: store, into: (zip as NSString).deletingLastPathComponent, on: store,
+                        title: "Compressing \(what)") { progress in
+            try ZipArchiver.run(sources: sources, from: store, to: zip, on: store, progress: progress)
+        }
+    }
+
     private func title(count: Int, into browser: BrowserModel) -> String {
         "Copying \(count) item\(count == 1 ? "" : "s") to “\(browser.breadcrumbs.last?.name ?? browser.rootName)”"
     }
@@ -330,6 +346,16 @@ public final class AppModel {
 
     @discardableResult
     public func startTransfer(sources: [String], from source: FileStore, into directory: String, on destination: FileStore, title: String) -> TransferJob {
+        startJob(sources: sources, from: source, into: directory, on: destination, title: title) { progress in
+            try TransferEngine().run(sources: sources, from: source, into: directory, on: destination,
+                                     policy: .keepBoth, progress: progress)
+        }
+    }
+
+    /// Runs `run` (a copy, or a compress) as a job in the transfer panel: off the main actor, with the folder it
+    /// writes into re-listed as it goes and the drives' free space kept current.
+    private func startJob(sources: [String], from source: FileStore, into directory: String, on destination: FileStore,
+                          title: String, run: @escaping @Sendable (TransferProgress) throws -> Void) -> TransferJob {
         let job = TransferJob(title: title,
                               driveIDs: driveIDs(of: source, paths: sources).union(driveIDs(of: destination, paths: [directory])),
                               sourceStoreID: source.id, sourcePaths: sources,
@@ -343,8 +369,7 @@ public final class AppModel {
         let work = Task.detached(priority: .userInitiated) { () -> Error? in
             defer { metrics.finish(progress) }
             do {
-                try TransferEngine().run(sources: sources, from: source, into: directory, on: destination,
-                                         policy: .keepBoth, progress: progress)
+                try run(progress)
                 return nil
             } catch {
                 if progress.snapshot.state == .pending {

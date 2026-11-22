@@ -181,6 +181,9 @@ public final class BrowserModel {
 
     public var canRename: Bool { isWritable && selectedItems.count == 1 }
 
+    /// Compress makes "Name.zip" beside one item, or "Archive.zip" beside several.
+    public var canCompress: Bool { isWritable && !selectedItems.isEmpty }
+
     /// Opens the Rename sheet for `item` (a right-clicked one), or else the one selected item.
     public func beginRename(_ item: FileItem? = nil) {
         guard isWritable, let target = item ?? (canRename ? selectedItems.first : nil) else { return }

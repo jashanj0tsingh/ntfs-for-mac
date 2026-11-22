@@ -640,6 +640,39 @@ final class AppModelTests: XCTestCase {
         XCTAssertTrue(sut.transfers.isEmpty)
     }
 
+    func test_compressZipsBesideTheItemAndTheFolderShowsIt() async throws {
+        let sut = makeSUT(externals: [])
+        await sut.refresh()
+        let mac = try XCTUnwrap(sut.browser(for: sut.drives[0]))
+        let name = "Zippy-\(UUID().uuidString.prefix(6))"
+        let folder = home.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(String(repeating: "zip me ", count: 1000).utf8).write(to: folder.appendingPathComponent("a.txt"))
+        await mac.reload()
+        let item = try XCTUnwrap(mac.items.first { $0.name == name })
+
+        let job = try XCTUnwrap(sut.compress([item], in: mac))
+        XCTAssertEqual(job.title, "Compressing “\(name)”")
+        await job.finished()
+
+        XCTAssertEqual(job.progress.snapshot.state, .finished)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path + ".zip"))
+        XCTAssertTrue(mac.items.contains { $0.name == name + ".zip" }, "listed without a manual refresh")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path + "/a.txt"), "the original stays")
+    }
+
+    func test_compressOnAReadOnlyDriveSaysWhy() async throws {
+        let sut = makeSUT(externals: [])
+        await sut.refresh()
+        try Data("x".utf8).write(to: home.appendingPathComponent("ro.txt"))
+        let readOnly = BrowserModel(store: LocalFileStore(isWritable: false), rootPath: home.path, rootName: "RO")
+        await readOnly.reload()
+        let item = try XCTUnwrap(readOnly.items.first { $0.name == "ro.txt" })
+        XCTAssertNil(sut.compress([item], in: readOnly))
+        XCTAssertEqual(sut.errorMessage, TransferError.destinationReadOnly.localizedDescription)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: home.path + "/ro.txt.zip"))
+    }
+
     func test_doesNotLeak() async {
         let sut = makeSUT(externals: [])
         await sut.refresh()

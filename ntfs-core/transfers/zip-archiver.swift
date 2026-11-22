@@ -35,6 +35,7 @@ public enum ZipArchiver {
             let files = entries.filter { !$0.isDirectory }
             progress.begin(totalBytes: files.reduce(0) { $0 + $1.size }, totalFiles: files.count)
             let writer = try destination.createForWriting(zipPath, size: 0, modified: nil)
+            progress.added(to: (zipPath as NSString).deletingLastPathComponent)
             do {
                 try write(entries, from: source, into: writer, progress: progress)
                 try writer.finish(modified: nil)

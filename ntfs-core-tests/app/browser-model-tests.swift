@@ -215,6 +215,18 @@ final class BrowserModelTests: XCTestCase {
         XCTAssertNil(readOnly.renaming)
     }
 
+    func test_compressIsOfferedForASelectionOnAWritableDrive() async throws {
+        let sut = makeSUT()
+        await sut.reload()
+        XCTAssertFalse(sut.canCompress, "nothing selected")
+        sut.selection = [sut.visibleItems[0].id, sut.visibleItems[1].id]
+        XCTAssertTrue(sut.canCompress, "several items go into Archive.zip")
+        let readOnly = BrowserModel(store: LocalFileStore(isWritable: false), rootPath: root.path, rootName: "RO")
+        await readOnly.reload()
+        readOnly.selection = [readOnly.visibleItems[0].id]
+        XCTAssertFalse(readOnly.canCompress)
+    }
+
     func test_readOnlyStoreRefusesRename() async throws {
         let sut = BrowserModel(store: LocalFileStore(isWritable: false), rootPath: root.path, rootName: "RO")
         await sut.reload()
