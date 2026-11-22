@@ -18,17 +18,21 @@ struct BrowserView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // At the top of the drive the window title already names it; the path bar earns its place deeper in.
-            if browser.breadcrumbs.count > 1 {
-                PathBar(browser: browser)
-                Divider()
-            }
             folder
             Divider()
             statusBar
         }
         .searchable(text: $browser.filter, placement: .toolbar, prompt: "Filter this folder")
         .toolbar { toolbar }
+        // Where you are, as Finder shows it: the folder's name, the path under it, and a menu on the title to jump
+        // to any enclosing folder (Apple HIG: toolbars, titles). Blank at the top, which the header names.
+        .navigationTitle(browser.locationTitle)
+        .navigationSubtitle(browser.locationSubtitle)
+        .toolbarTitleMenu {
+            ForEach(browser.enclosingFolders, id: \.url) { folder in
+                Button(folder.name, systemImage: "folder") { Task { await browser.navigate(to: folder.url.path) } }
+            }
+        }
         .quickLookPreview($previewURL)
         .focusedSceneValue(\.browser, browser)
         .focusedSceneValue(\.quickLook, quickLookAction)
@@ -261,28 +265,6 @@ struct BrowserView: View {
                 .disabled(browser.selectedItems.first?.isDirectory != false)
             Button { showInspector.toggle() } label: { Label("Inspector", systemImage: "info.circle") }
                 .help(showInspector ? "Hide Inspector" : "Show Inspector")
-        }
-    }
-}
-
-private struct PathBar: View {
-    @Environment(\.palette) private var palette
-    let browser: BrowserModel
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 2) {
-                ForEach(Array(browser.breadcrumbs.enumerated()), id: \.offset) { index, crumb in
-                    if index > 0 { Image(systemName: "chevron.compact.right").foregroundStyle(.secondary) }
-                    Button(crumb.name) { Task { await browser.navigate(to: crumb.url.path) } }
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(index == browser.breadcrumbs.count - 1 ? palette.text.color : palette.secondaryText.color)
-                        .fontWeight(index == browser.breadcrumbs.count - 1 ? .semibold : .regular)
-                }
-            }
-            .font(.callout)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
         }
     }
 }

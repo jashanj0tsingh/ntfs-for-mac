@@ -236,6 +236,22 @@ final class BrowserModelTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.path + "/Photos"))
     }
 
+    /// The window title says where you are, like Finder: the folder's name, the path to it underneath, and the
+    /// enclosing folders (nearest first) to jump to. At the top of the drive the header already names it.
+    func test_titleShowsTheFolderAndThePathToIt() async throws {
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Photos/2024"), withIntermediateDirectories: true)
+        let sut = BrowserModel(store: LocalFileStore(), rootPath: root.path, rootName: "Drive")
+        await sut.reload()
+        XCTAssertEqual(sut.locationTitle, "")
+        XCTAssertEqual(sut.locationSubtitle, "")
+        XCTAssertEqual(sut.enclosingFolders.map(\.name), [])
+
+        await sut.navigate(to: root.appendingPathComponent("Photos/2024").path)
+        XCTAssertEqual(sut.locationTitle, "2024")
+        XCTAssertEqual(sut.locationSubtitle, "Drive › Photos")
+        XCTAssertEqual(sut.enclosingFolders.map(\.name), ["Photos", "Drive"])
+    }
+
     func test_deleteSelection() async {
         let sut = makeSUT()
         await sut.reload()

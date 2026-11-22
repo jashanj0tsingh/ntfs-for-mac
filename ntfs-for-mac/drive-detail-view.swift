@@ -29,13 +29,12 @@ struct DriveDetailView: View {
             }
             .inspectorColumnWidth(min: 240, ideal: 280, max: 360)
         }
-        // The header names the drive; showing it in the toolbar too repeats it (Apple HIG: leave a redundant title
-        // area empty). The window keeps its title for the Window menu and Mission Control.
-        .toolbar(removing: .title)
         .focusedSceneValue(\.inspectorShown, $showInspector)
         .animation(.easeOut(duration: 0.2), value: model.activity(for: drive))
-        .navigationTitle(drive.name)
-        .navigationSubtitle(subtitle)
+        // With a folder showing, the browser titles the window with where you are. Without one (opening, handing
+        // back, not mounted) the drive's name and state say what's happening.
+        .navigationTitle(model.browser(for: drive) == nil ? drive.name : "")
+        .navigationSubtitle(model.browser(for: drive) == nil ? subtitle : "")
     }
 
     /// Debug builds only: `NTFS_DRIVE_STATE=opening|handingBack|remounting|unmounted` shows that state, for snapshots.

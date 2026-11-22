@@ -33,6 +33,17 @@ public final class BrowserModel {
     public var canGoBack: Bool { history.canGoBack }
     public var canGoForward: Bool { history.canGoForward }
 
+    /// The window title, like Finder's: the folder you're in. Empty at the top of the drive, which the header names.
+    public var locationTitle: String { breadcrumbs.count > 1 ? breadcrumbs.last!.name : "" }
+
+    /// Under the title: the path to that folder, "Drive › Photos".
+    public var locationSubtitle: String {
+        breadcrumbs.count > 1 ? breadcrumbs.dropLast().map(\.name).joined(separator: " › ") : ""
+    }
+
+    /// The folders above this one, nearest first, for the title's menu.
+    public var enclosingFolders: [Breadcrumb] { Array(breadcrumbs.dropLast().reversed()) }
+
     public var breadcrumbs: [Breadcrumb] {
         Breadcrumbs.trail(root: URL(fileURLWithPath: rootPath), rootName: rootName, current: history.current)
     }
