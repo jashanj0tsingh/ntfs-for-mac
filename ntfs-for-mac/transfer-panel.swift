@@ -37,7 +37,8 @@ private struct TransferRow: View {
                         Spacer(minLength: 8)
                         Text(status.headline)
                             .font(.callout.monospacedDigit())
-                            .foregroundStyle(headlineColor(s.state))
+                            .foregroundStyle(isFailed(s.state) ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                            .fontWeight(isFailed(s.state) ? .semibold : .regular)
                             .lineLimit(1)
                     }
                     if let fraction = status.fraction {
@@ -47,12 +48,12 @@ private struct TransferRow: View {
                     }
                     Text(status.detail)
                         .font(.callout.monospacedDigit())
-                        .foregroundStyle(palette.secondaryText.color)
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                     if let item = status.currentItem {
                         Label(item, systemImage: "doc")
                             .font(.caption)
-                            .foregroundStyle(palette.secondaryText.color)
+                            .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
@@ -73,8 +74,9 @@ private struct TransferRow: View {
         }
     }
 
-    private func headlineColor(_ state: TransferProgress.State) -> Color {
-        if case .failed = state { return palette.danger.color }
-        return palette.secondaryText.color
+    /// A failure reads as bold text beside the ring's red warning sign: status colours never colour text.
+    private func isFailed(_ state: TransferProgress.State) -> Bool {
+        if case .failed = state { return true }
+        return false
     }
 }

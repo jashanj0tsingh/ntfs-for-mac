@@ -119,23 +119,23 @@ struct BrowserView: View {
                 HStack(spacing: 8) {
                     FileIcon(item: item)
                     Text(item.name).lineLimit(1)
-                        .foregroundStyle(item.isHidden ? palette.secondaryText.color : palette.text.color)
+                        .foregroundStyle(item.isHidden ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))   // white when selected
                 }
             }
             .width(min: 220, ideal: 360)
             TableColumn("Date Modified", value: \.sortDate) { item in
-                Text(item.modified.map { $0.formatted(Fmt.date) } ?? "—").foregroundStyle(palette.secondaryText.color)
+                Text(item.modified.map { $0.formatted(Fmt.date) } ?? "—").foregroundStyle(.secondary)
             }
             .width(min: 140, ideal: 170)
             TableColumn("Size", value: \.sortSize) { item in
                 Text(item.size.map(Fmt.bytes) ?? "—")
                     .monospacedDigit()
-                    .foregroundStyle(palette.secondaryText.color)
+                    .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .width(min: 70, ideal: 90)
             TableColumn("Kind", value: \.kind) { item in
-                Text(item.kind).foregroundStyle(palette.secondaryText.color)
+                Text(item.kind).foregroundStyle(.secondary)
             }
             .width(min: 80, ideal: 120)
         } rows: {
@@ -215,7 +215,7 @@ struct BrowserView: View {
         Text(StatusLine.text(itemCount: browser.visibleItems.count, selectedCount: browser.selection.count,
                              available: model.usage(for: drive).map { Fmt.bytes($0.free) }))
             .font(.subheadline.monospacedDigit())
-            .foregroundStyle(palette.secondaryText.color)
+            .foregroundStyle(.secondary)
             .lineLimit(1)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 5)
@@ -270,7 +270,7 @@ private struct PathBar: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 2) {
                 ForEach(Array(browser.breadcrumbs.enumerated()), id: \.offset) { index, crumb in
-                    if index > 0 { Image(systemName: "chevron.compact.right").foregroundStyle(palette.secondaryText.color) }
+                    if index > 0 { Image(systemName: "chevron.compact.right").foregroundStyle(.secondary) }
                     Button(crumb.name) { Task { await browser.navigate(to: crumb.url.path) } }
                         .buttonStyle(.borderless)
                         .foregroundStyle(index == browser.breadcrumbs.count - 1 ? palette.text.color : palette.secondaryText.color)

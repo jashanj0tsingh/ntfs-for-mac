@@ -167,7 +167,7 @@ private struct FolderColumn<Menu: View>: View {
             .padding(6)
         }
         .overlay {
-            if shown.isEmpty && !isCurrent { Text("Empty").font(.callout).foregroundStyle(palette.secondaryText.color) }
+            if shown.isEmpty && !isCurrent { Text("Empty").font(.callout).foregroundStyle(.secondary) }
         }
         .task(id: "\(path)#\(browser.revision)#\(browser.sort.hashValue)") {
             if !isCurrent { items = await browser.listing(of: path) }

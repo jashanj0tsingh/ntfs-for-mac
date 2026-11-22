@@ -35,7 +35,7 @@ struct ItemInspector: View {
             VStack(spacing: 10) {
                 FileIcon(item: item, size: 72)
                 Text(item.name).font(.headline).fontDesign(.rounded).multilineTextAlignment(.center).textSelection(.enabled)
-                Text(item.kind).font(.caption).foregroundStyle(palette.secondaryText.color)
+                Text(item.kind).font(.caption).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity)
             Card {

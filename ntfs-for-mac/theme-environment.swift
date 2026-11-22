@@ -2,25 +2,13 @@ import SwiftUI
 import NTFSCore
 
 extension EnvironmentValues {
-    @Entry var palette: ThemePalette = AppTheme.light.palette
-}
-
-private struct ThemedContent: ViewModifier {
-    let theme: AppTheme
-    @Environment(\.colorScheme) private var scheme
-
-    func body(content: Content) -> some View {
-        let palette = theme.palette(for: scheme)
-        content
-            .environment(\.palette, palette)
-            .tint(palette.accent.color)
-            .foregroundStyle(palette.text.color)
-    }
+    @Entry var palette: ThemePalette = .standard
 }
 
 extension View {
-    /// Applies the chosen theme: colour scheme, palette and accent.
+    /// Applies the chosen theme. That's only the appearance (System, Light or Dark): the palette is Apple's
+    /// dynamic colours, and controls keep the accent people chose in System Settings, so selection matches them.
     func themed(_ theme: AppTheme) -> some View {
-        modifier(ThemedContent(theme: theme)).preferredColorScheme(theme.colorScheme)
+        environment(\.palette, .standard).preferredColorScheme(theme.colorScheme)
     }
 }

@@ -27,14 +27,14 @@ struct SidebarView: View {
                 if !model.drives.contains(where: { $0.kind == .external }) {
                     Text(model.isRefreshing ? "Looking for drives…" : "No external drives")
                         .font(.callout)
-                        .foregroundStyle(palette.secondaryText.color)
+                        .foregroundStyle(.secondary)
                 }
             }
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom) {
             HStack {
-                Text("Powered by libntfs-3g").font(.caption2).foregroundStyle(palette.secondaryText.color)
+                Text("Powered by libntfs-3g").font(.caption2).foregroundStyle(.secondary)
                 Spacer()
                 Button { Task { await model.refresh() } } label: { Image(systemName: "arrow.clockwise") }
                     .buttonStyle(.borderless)
@@ -47,37 +47,41 @@ struct SidebarView: View {
     }
 }
 
+/// A drive in the sidebar. Everything uses text styles, so a selected (accent) row turns it all white; state is a
+/// symbol, not a colour: a lock when read-only, a pencil while open for writing.
 private struct DriveRow: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.palette) private var palette
     let drive: Drive
 
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: drive.symbol)
                 .font(.title3)
-                .foregroundStyle(model.isWriting(drive) ? palette.accent.color : palette.secondaryText.color)
+                .foregroundStyle(.secondary)
                 .frame(width: 24)
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     Text(drive.name).lineLimit(1)
-                    if drive.kind == .external {
-                        Circle()
-                            .fill(statusColor)
-                            .frame(width: 6, height: 6)
-                            .help(model.isWriting(drive) || drive.isWritable ? "Read & write" : "Read-only")
+                    if let state {
+                        Image(systemName: state.symbol)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .help(state.help)
+                            .accessibilityLabel(state.help)
                     }
                 }
                 Text("\(drive.fileSystem.displayName) · \(Fmt.bytes(drive.totalBytes))")
                     .font(.caption)
-                    .foregroundStyle(palette.secondaryText.color)
+                    .foregroundStyle(.secondary)
                 if drive.totalBytes > 0 && drive.isMounted && !model.isWriting(drive) { CapacityBar(used: drive.usedFraction, height: 3) }
             }
         }
         .padding(.vertical, 3)
     }
 
-    private var statusColor: Color {
-        (model.isWriting(drive) || drive.isWritable) ? palette.success.color : palette.warning.color
+    private var state: (symbol: String, help: String)? {
+        guard drive.kind == .external else { return nil }
+        if model.isWriting(drive) { return ("pencil", "Open for writing") }
+        return drive.isWritable ? nil : ("lock.fill", "Read-only")
     }
 }
