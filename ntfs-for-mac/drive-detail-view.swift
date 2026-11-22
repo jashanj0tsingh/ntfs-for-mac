@@ -170,12 +170,11 @@ private struct DriveHeader: View {
                 VStack(alignment: .leading, spacing: 6) {
                     CapacityBar(used: usage.fraction, height: 8)
                     HStack {
-                        Text("\(Fmt.bytes(usage.used)) used of \(Fmt.bytes(usage.total))")
+                        KeyedFigure(key: .orange, color: palette.warning.color, figure: Fmt.bytes(usage.used), rest: "used of \(Fmt.bytes(usage.total))")
                         Spacer()
-                        Text("\(Fmt.bytes(usage.free)) free")
+                        KeyedFigure(key: palette.success.color, color: palette.success.color, figure: Fmt.bytes(usage.free), rest: "free")
                     }
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(palette.secondaryText.color)
+                    .font(.callout.monospacedDigit())
                 }
             }
         }
@@ -212,5 +211,24 @@ private struct DriveHeader: View {
             .controlSize(.large)
             .disabled(model.activity(for: drive) != .idle)
         }
+    }
+}
+
+/// A figure under the capacity bar, keyed to the bar's colour: "● 804.63 GB used of 1.5 TB". `key` is the bar's
+/// colour for the dot; `color` the readable shade of it for the figure.
+private struct KeyedFigure: View {
+    @Environment(\.palette) private var palette
+    let key: Color
+    let color: Color
+    let figure: String
+    let rest: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Circle().fill(key).frame(width: 8, height: 8).accessibilityHidden(true)
+            Text(figure).fontWeight(.semibold).foregroundStyle(color)
+            Text(rest).foregroundStyle(palette.secondaryText.color)
+        }
+        .accessibilityElement(children: .combine)
     }
 }

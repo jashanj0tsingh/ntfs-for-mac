@@ -142,9 +142,11 @@ struct CapacityBar: View {
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
-                Capsule().fill(palette.separator.color)
+                // Used in orange, what's available in green, as the figures under it say. Fills use the system
+                // orange (the theme's warning colour is darkened for text and turns brown as a fill in light mode).
+                Capsule().fill(palette.success.color.opacity(0.35))
                 Capsule()
-                    .fill(LinearGradient(colors: [palette.accent.color, palette.accentSecondary.color], startPoint: .leading, endPoint: .trailing))
+                    .fill(Color.orange)
                     .frame(width: max(height, geo.size.width * min(max(used, 0), 1)))
             }
         }
