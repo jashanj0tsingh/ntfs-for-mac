@@ -94,21 +94,31 @@ copying, it's too late to skip.
 
 ### 📊 A progress panel you can read at a glance
 
-- A ring of data copied (green) against data left, with the percentage inside
-- Time elapsed and time left
-- A bar that fills as data lands
-- Copied and total amounts, file counts, current speed, and the path of the file being written
+Copies, compressions and deletes all show up in one panel, newest on top:
 
-Time left uses the average speed since the first byte, so a run of tiny files doesn't blank it.
+- A ring with the percentage inside, and a bar that fills as data lands
+- Time elapsed and time left
+- Copied and total amounts, file counts, current speed, and the path of the file being written
+- **Cancel** on every running job. A cancelled delete stops after the file it's on.
+
+Time left uses the average speed since the first byte, so a run of tiny files doesn't blank it. Finished jobs clear
+themselves 30 seconds after they end (or all at once with **Clear Finished**). Failed ones stay until you dismiss
+them, so you never miss an error.
 
 ### 🗂️ Browse like Finder
 
-- **Icons, List and Columns** views (⌘1 / ⌘2 / ⌘3), with breadcrumbs, back and forward, and filtering
+- **Icons, List and Columns** views (⌘1 / ⌘2 / ⌘3), with arrow-key navigation in each
+- **Back, Forward and Enclosing Folder** (⌘↑). The window title shows where you are; click it to jump to any folder
+  above
 - **Quick Look** (Space) and an **info panel** (⌘I) with folder totals
 - **Copy and paste** with ⌘C / ⌘V, drag in from Finder, or copy in Finder and paste in the app
-- **New folders and delete**
+- **New folders, rename and delete**, from the File menu or a right-click, as in Finder: right-click empty space for
+  New Folder and Paste. Deletes show progress and can be cancelled
+- **Compress** to a `.zip` beside the items, as Finder does, on the Mac or straight onto an NTFS drive (photos and
+  videos are stored as they are, so they zip at copy speed)
 - The folder you're copying into **refreshes live** while the copy runs
-- **Themes**: System, Light, Dark and Dracula
+- **Native look**: Apple's system colours and your accent colour throughout, in Light and Dark (or following the
+  system)
 
 ## Requirements
 
@@ -211,8 +221,9 @@ workflow signs and notarises.
 ```text
 ntfs-core/          Swift framework: drives, NTFS volume, copy engine, view models (all tested)
 ntfs-core-tests/    XCTest suite and fixtures
-ntfs-bridge/        Small C API over libntfs-3g (authopen, raw-device I/O, file handles)
+ntfs-bridge/        Small C APIs over libntfs-3g (authopen, raw-device I/O, file handles) and miniz (zip writing)
 vendor/ntfs-3g/     libntfs-3g 2022.10.3, unmodified (see vendor/ntfs-3g/VENDORED.md)
+vendor/miniz/       miniz 3.1.2 for zip archives, unmodified (see vendor/miniz/VENDORED.md)
 ntfs-for-mac/       SwiftUI app (thin views over ntfs-core)
 scripts/            test, coverage, leaks, release, icon, fixture
 ```
@@ -237,3 +248,5 @@ Issues and pull requests are welcome. Please keep to the house style: a failing 
 
 Built on [libntfs-3g](https://github.com/tuxera/ntfs-3g), © Tuxera Inc. and the ntfs-3g contributors, also
 under GPL-2.0-or-later. Without their decades of work on NTFS, this app wouldn't exist.
+
+Compress uses [miniz](https://github.com/richgel999/miniz) by Rich Geldreich and contributors, under the MIT licence.

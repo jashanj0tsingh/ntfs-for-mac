@@ -1,4 +1,6 @@
 import XCTest
+import AppKit
+import SwiftUI
 @testable import NTFSCore
 
 final class ThemeTests: XCTestCase {
@@ -9,37 +11,43 @@ final class ThemeTests: XCTestCase {
         XCTAssertNil(RGBA(hex: "zzzzzz"))
     }
 
-    func test_draculaUsesTheOfficialPalette() {
-        let p = AppTheme.dracula.palette
-        XCTAssertEqual(p.background, RGBA(hex: "#282A36"))
-        XCTAssertEqual(p.surface, RGBA(hex: "#343746"))
-        XCTAssertEqual(p.selection, RGBA(hex: "#44475A"))
-        XCTAssertEqual(p.text, RGBA(hex: "#F8F8F2"))
-        XCTAssertEqual(p.secondaryText, RGBA(hex: "#6272A4"))
-        XCTAssertEqual(p.accent, RGBA(hex: "#BD93F9"))
-        XCTAssertEqual(p.accentSecondary, RGBA(hex: "#FF79C6"))
-        XCTAssertEqual(p.success, RGBA(hex: "#50FA7B"))
-        XCTAssertEqual(p.warning, RGBA(hex: "#FFB86C"))
-        XCTAssertEqual(p.danger, RGBA(hex: "#FF5555"))
-        XCTAssertEqual(AppTheme.dracula.colorScheme, .dark)
-    }
-
-    func test_colorSchemes() {
+    func test_theThemesAreSystemLightAndDark() {
+        XCTAssertEqual(AppTheme.allCases, [.system, .light, .dark])
         XCTAssertNil(AppTheme.system.colorScheme)
         XCTAssertEqual(AppTheme.light.colorScheme, .light)
         XCTAssertEqual(AppTheme.dark.colorScheme, .dark)
-        XCTAssertEqual(AppTheme.system.palette(for: .dark), AppTheme.dark.palette)
-        XCTAssertEqual(AppTheme.system.palette(for: .light), AppTheme.light.palette)
-        XCTAssertEqual(AppTheme.dracula.palette(for: .light), AppTheme.dracula.palette)
+        for theme in AppTheme.allCases { XCTAssertFalse(theme.displayName.isEmpty) }
     }
 
-    func test_everyThemeHasReadableText() {
-        for theme in AppTheme.allCases {
-            let p = theme.palette
-            XCTAssertGreaterThanOrEqual(p.text.contrastRatio(against: p.background), 7, "\(theme) body text must meet WCAG AAA")
-            XCTAssertGreaterThanOrEqual(p.secondaryText.contrastRatio(against: p.background), 3, "\(theme) secondary text")
-            XCTAssertFalse(theme.displayName.isEmpty)
+    /// The palette is Apple's dynamic system colours, so it must hold up in both appearances. Body text gets AAA;
+    /// secondary text is Apple's secondary label (about 4:1 in light mode, more with Increase Contrast).
+    func test_textIsReadableInLightAndDark() {
+        let p = ThemePalette.standard
+        for name in [NSAppearance.Name.aqua, .darkAqua] {
+            let appearance = NSAppearance(named: name)!
+            let back = RGBA(resolving: p.background.ns, in: appearance)
+            let card = RGBA(resolving: p.surface.ns, in: appearance, over: back)
+            for (label, surface) in [("background", back), ("card", card)] {
+                XCTAssertGreaterThanOrEqual(RGBA(resolving: p.text.ns, in: appearance, over: surface).contrastRatio(against: surface), 7,
+                                            "\(name) text on \(label)")
+                XCTAssertGreaterThanOrEqual(RGBA(resolving: p.secondaryText.ns, in: appearance, over: surface).contrastRatio(against: surface), 3.5,
+                                            "\(name) secondary text on \(label)")
+            }
         }
+    }
+
+    /// A capacity meter's fill carries severity: the accent, then warning, then danger as the drive fills.
+    func test_aMeterTurnsWarningThenDangerAsItFills() {
+        XCTAssertEqual(MeterLevel(fraction: 0), .normal)
+        XCTAssertEqual(MeterLevel(fraction: 0.899), .normal)
+        XCTAssertEqual(MeterLevel(fraction: 0.9), .warning)
+        XCTAssertEqual(MeterLevel(fraction: 0.969), .warning)
+        XCTAssertEqual(MeterLevel(fraction: 0.97), .critical)
+        XCTAssertEqual(MeterLevel(fraction: 1.2), .critical)
+        let p = ThemePalette.standard
+        XCTAssertEqual(p.meter(0.5).ns, p.accent.ns)
+        XCTAssertEqual(p.meter(0.95).ns, p.warning.ns)
+        XCTAssertEqual(p.meter(0.99).ns, p.danger.ns)
     }
 
     @MainActor
@@ -47,9 +55,11 @@ final class ThemeTests: XCTestCase {
         let defaults = UserDefaults(suiteName: "theme-tests-\(UUID())")!
         let store = ThemeStore(defaults: defaults)
         XCTAssertEqual(store.theme, .system)
-        store.theme = .dracula
-        XCTAssertEqual(ThemeStore(defaults: defaults).theme, .dracula)
+        store.theme = .dark
+        XCTAssertEqual(ThemeStore(defaults: defaults).theme, .dark)
         defaults.set("bogus", forKey: ThemeStore.key)
+        XCTAssertEqual(ThemeStore(defaults: defaults).theme, .system)
+        defaults.set("dracula", forKey: ThemeStore.key)          // a theme that's gone falls back to System
         XCTAssertEqual(ThemeStore(defaults: defaults).theme, .system)
     }
 }

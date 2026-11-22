@@ -19,6 +19,17 @@ final class TransferStatusTests: XCTestCase {
         return s
     }
 
+    func test_aDeleteIsWordedAsADelete() {
+        let done = TransferStatus(snapshot(.finished), isCancelling: false, kind: .delete, bytes: { "\($0)B" }, duration: { "\(Int($0))s" })
+        XCTAssertEqual(done.detail, "Deleted 12 files (1000B)")
+        let stopped = TransferStatus(snapshot(.cancelled), isCancelling: false, kind: .delete, bytes: { "\($0)B" }, duration: { "\(Int($0))s" })
+        XCTAssertEqual(stopped.detail, "Deleted 12 files (1000B) before stopping")
+        let stopping = TransferStatus(snapshot(), isCancelling: true, kind: .delete, bytes: { "\($0)B" }, duration: { "\(Int($0))s" })
+        XCTAssertEqual(stopping.detail, "Stopping after the current file")
+        let scanning = TransferStatus(snapshot(scanning: true), isCancelling: false, kind: .delete, bytes: { "\($0)B" }, duration: { "\(Int($0))s" })
+        XCTAssertEqual(scanning.detail, "Found 340 files (4000B) · deleted 12 (1000B) · 250B/s")
+    }
+
     func test_whileScanningShowsWhatHasBeenFoundAndCopiedWithoutAPercentage() {
         let st = status(snapshot(scanning: true))
         XCTAssertEqual(st.headline, "Scanning · 30s elapsed")

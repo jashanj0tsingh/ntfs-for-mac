@@ -2,3 +2,8 @@ module NTFSBridge {
     header "ntfs-bridge.h"
     export *
 }
+
+module ZipBridge {
+    header "zip-bridge.h"
+    export *
+}

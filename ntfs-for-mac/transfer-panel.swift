@@ -7,11 +7,28 @@ struct TransferPanel: View {
 
     var body: some View {
         if !model.transfers.isEmpty {
-            VStack(spacing: 10) {
-                ForEach(model.transfers) { TransferRow(job: $0) }
+            VStack(alignment: .trailing, spacing: 10) {
+                if model.endedTransferCount > 1 {
+                    Button("Clear Finished") { model.dismissEnded() }
+                        .buttonStyle(.glass)
+                        .help("Remove every copy that has ended")
+                }
+                // Past two rows the panel scrolls, so it never covers much of the window.
+                if model.transfers.count > 2 {
+                    ScrollView { rows.padding(.vertical, 2) }
+                        .frame(height: 220)
+                } else {
+                    rows
+                }
             }
             .padding(14)
             .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
+    private var rows: some View {
+        VStack(spacing: 10) {
+            ForEach(model.transfers) { TransferRow(job: $0) }
         }
     }
 }
@@ -24,10 +41,18 @@ private struct TransferRow: View {
     let job: TransferJob
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+        // Only a running copy changes; an ended one is drawn once, with no timer.
+        if job.isActive {
+            TimelineView(.periodic(from: .now, by: 0.25)) { _ in row }
+        } else {
+            row
+        }
+    }
+
+    @ViewBuilder private var row: some View {
             let s = job.progress.snapshot
             let isCancelling = job.isActive && job.progress.isCancelled
-            let status = TransferStatus(s, isCancelling: isCancelling, bytes: Fmt.bytes, duration: Fmt.duration)
+            let status = TransferStatus(s, isCancelling: isCancelling, kind: job.kind, bytes: Fmt.bytes, duration: Fmt.duration)
             HStack(spacing: 16) {
                 ProgressRing(fraction: status.fraction, label: status.percent, state: s.state)
                     .frame(width: 58, height: 58)
@@ -37,7 +62,8 @@ private struct TransferRow: View {
                         Spacer(minLength: 8)
                         Text(status.headline)
                             .font(.callout.monospacedDigit())
-                            .foregroundStyle(headlineColor(s.state))
+                            .foregroundStyle(isFailed(s.state) ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                            .fontWeight(isFailed(s.state) ? .semibold : .regular)
                             .lineLimit(1)
                     }
                     if let fraction = status.fraction {
@@ -47,12 +73,12 @@ private struct TransferRow: View {
                     }
                     Text(status.detail)
                         .font(.callout.monospacedDigit())
-                        .foregroundStyle(palette.secondaryText.color)
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                     if let item = status.currentItem {
                         Label(item, systemImage: "doc")
                             .font(.caption)
-                            .foregroundStyle(palette.secondaryText.color)
+                            .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
@@ -70,11 +96,11 @@ private struct TransferRow: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 14)
             .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        }
     }
 
-    private func headlineColor(_ state: TransferProgress.State) -> Color {
-        if case .failed = state { return palette.danger.color }
-        return palette.secondaryText.color
+    /// A failure reads as bold text beside the ring's red warning sign: status colours never colour text.
+    private func isFailed(_ state: TransferProgress.State) -> Bool {
+        if case .failed = state { return true }
+        return false
     }
 }

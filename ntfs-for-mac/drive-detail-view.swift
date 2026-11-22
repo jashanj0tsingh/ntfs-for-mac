@@ -1,11 +1,13 @@
 import SwiftUI
 import NTFSCore
 
-/// Header card with the drive's basic info and actions, above its file browser.
+/// A drive: a header card with its name, format, state, capacity and actions, then its folders. The inspector is
+/// a column beside all of it.
 struct DriveDetailView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var palette
     let drive: Drive
+    @State private var showInspector = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -16,9 +18,23 @@ struct DriveDetailView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)   // header stays put whatever is below
+        // Beside the header and the folder alike, so opening it narrows both instead of covering the header.
+        .inspector(isPresented: $showInspector) {
+            Group {
+                if let browser = model.browser(for: drive) {
+                    ItemInspector(drive: drive, browser: browser)
+                } else {
+                    ContentUnavailableView("No Selection", systemImage: "info.circle")
+                }
+            }
+            .inspectorColumnWidth(min: 240, ideal: 280, max: 360)
+        }
+        .focusedSceneValue(\.inspectorShown, $showInspector)
         .animation(.easeOut(duration: 0.2), value: model.activity(for: drive))
-        .navigationTitle(drive.name)
-        .navigationSubtitle(subtitle)
+        // With a folder showing, the browser titles the window with where you are. Without one (opening, handing
+        // back, not mounted) the drive's name and state say what's happening.
+        .navigationTitle(model.browser(for: drive) == nil ? drive.name : "")
+        .navigationSubtitle(model.browser(for: drive) == nil ? subtitle : "")
     }
 
     /// Debug builds only: `NTFS_DRIVE_STATE=opening|handingBack|remounting|unmounted` shows that state, for snapshots.
@@ -38,7 +54,7 @@ struct DriveDetailView: View {
 
     @ViewBuilder private var content: some View {
         if forcedState == nil, let browser = model.browser(for: drive) {
-            BrowserView(drive: drive, browser: browser)
+            BrowserView(drive: drive, browser: browser, showInspector: $showInspector)
         } else {
             switch forcedState ?? model.activity(for: drive) {
             case .openingForWriting:
@@ -59,9 +75,8 @@ struct DriveDetailView: View {
                     HStack(spacing: 10) {
                         Button("Mount") { Task { await model.mount(drive) } }
                             .buttonStyle(.glass)
-                        if drive.fileSystem == .ntfs {
+                        if drive.needsWriteEnable {
                             Button("Enable Writing") { Task { await model.enableWriting(drive) } }
-                                .buttonStyle(.glassProminent)
                         }
                     }
                     .controlSize(.large)
@@ -102,7 +117,7 @@ private struct DriveStateView<Actions: View>: View {
                 .multilineTextAlignment(.center)
             Text(message)
                 .font(.callout)
-                .foregroundStyle(palette.secondaryText.color)
+                .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 380)
             if working {
@@ -142,8 +157,8 @@ private struct DriveHeader: View {
                         .font(.title2.weight(.semibold))
                         .fontDesign(.rounded)
                     HStack(spacing: 6) {
-                        Badge(text: drive.fileSystem.displayName, systemImage: "internaldrive", tint: palette.accent.color)
-                        if let bus = drive.busProtocol { Badge(text: bus, systemImage: "cable.connector", tint: palette.secondaryText.color) }
+                        Badge(text: drive.fileSystem.displayName, systemImage: "internaldrive")
+                        if let bus = drive.busProtocol { Badge(text: bus, systemImage: "cable.connector") }
                         statusBadge
                     }
                 }
@@ -154,31 +169,33 @@ private struct DriveHeader: View {
                 VStack(alignment: .leading, spacing: 6) {
                     CapacityBar(used: usage.fraction, height: 8)
                     HStack {
-                        Text("\(Fmt.bytes(usage.used)) used of \(Fmt.bytes(usage.total))")
+                        KeyedFigure(key: palette.meter(usage.fraction), filled: true, figure: Fmt.bytes(usage.used),
+                                    rest: "used of \(Fmt.bytes(usage.total))")
                         Spacer()
-                        Text("\(Fmt.bytes(usage.free)) free")
+                        KeyedFigure(key: palette.meter(usage.fraction), filled: false, figure: Fmt.bytes(usage.free), rest: "free")
                     }
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(palette.secondaryText.color)
+                    .font(.callout.monospacedDigit())
                 }
             }
         }
     }
 
+    /// Facts are neutral pills; a status colour only where there's a status: writable (good), or a hibernated
+    /// Windows drive (warning: it needs Windows to shut down fully). Plain read-only is just a fact.
     @ViewBuilder private var statusBadge: some View {
-        if let info, info.isReadOnly {
-            Badge(text: info.wasDirty ? "Windows hibernated — read-only" : "Read-only", systemImage: "exclamationmark.triangle.fill", tint: palette.warning.color)
-        } else if model.isWriting(drive) || drive.isWritable {
+        if let info, info.isReadOnly, info.wasDirty {
+            Badge(text: "Windows hibernated — read-only", systemImage: "exclamationmark.triangle.fill", tint: palette.warning.color)
+        } else if (model.isWriting(drive) || drive.isWritable) && info?.isReadOnly != true {
             Badge(text: "Writable", systemImage: "checkmark.circle.fill", tint: palette.success.color)
         } else {
-            Badge(text: "Read-only", systemImage: "lock.fill", tint: palette.warning.color)
+            Badge(text: "Read-only", systemImage: "lock.fill")
         }
     }
 
     @ViewBuilder private var actions: some View {
         if drive.kind == .external {
             HStack(spacing: 8) {
-                if drive.fileSystem == .ntfs {
+                if model.isWriting(drive) || drive.needsWriteEnable {
                     if model.isWriting(drive) {
                         Button { Task { await model.finishWriting(drive) } } label: { Label("Finish Writing", systemImage: "checkmark") }
                             .buttonStyle(.glass)
@@ -196,5 +213,27 @@ private struct DriveHeader: View {
             .controlSize(.large)
             .disabled(model.activity(for: drive) != .idle)
         }
+    }
+}
+
+/// A figure under the capacity bar, keyed to it: a filled dot for the used part, a ring for the free part, both in
+/// the bar's colour. The text stays in text colours (status colours are too faint to read as text).
+private struct KeyedFigure: View {
+    let key: Swatch
+    let filled: Bool
+    let figure: String
+    let rest: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Group {
+                if filled { Circle().fill(key.color) } else { Circle().strokeBorder(key.color, lineWidth: 1.5) }
+            }
+            .frame(width: 8, height: 8)
+            .accessibilityHidden(true)
+            Text(figure).fontWeight(.semibold)
+            Text(rest).foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
     }
 }

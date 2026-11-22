@@ -215,6 +215,18 @@ final class BrowserModelTests: XCTestCase {
         XCTAssertNil(readOnly.renaming)
     }
 
+    func test_compressIsOfferedForASelectionOnAWritableDrive() async throws {
+        let sut = makeSUT()
+        await sut.reload()
+        XCTAssertFalse(sut.canCompress, "nothing selected")
+        sut.selection = [sut.visibleItems[0].id, sut.visibleItems[1].id]
+        XCTAssertTrue(sut.canCompress, "several items go into Archive.zip")
+        let readOnly = BrowserModel(store: LocalFileStore(isWritable: false), rootPath: root.path, rootName: "RO")
+        await readOnly.reload()
+        readOnly.selection = [readOnly.visibleItems[0].id]
+        XCTAssertFalse(readOnly.canCompress)
+    }
+
     func test_readOnlyStoreRefusesRename() async throws {
         let sut = BrowserModel(store: LocalFileStore(isWritable: false), rootPath: root.path, rootName: "RO")
         await sut.reload()
@@ -222,6 +234,70 @@ final class BrowserModelTests: XCTestCase {
         XCTAssertFalse(renamed)
         XCTAssertNotNil(sut.errorMessage)
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.path + "/Photos"))
+    }
+
+    /// The window title says where you are, like Finder: the folder's name, the path to it underneath, and the
+    /// enclosing folders (nearest first) to jump to. At the top of the drive the header already names it.
+    func test_titleShowsTheFolderAndThePathToIt() async throws {
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Photos/2024"), withIntermediateDirectories: true)
+        let sut = BrowserModel(store: LocalFileStore(), rootPath: root.path, rootName: "Drive")
+        await sut.reload()
+        XCTAssertEqual(sut.locationTitle, "")
+        XCTAssertEqual(sut.locationSubtitle, "")
+        XCTAssertEqual(sut.enclosingFolders.map(\.name), [])
+
+        await sut.navigate(to: root.appendingPathComponent("Photos/2024").path)
+        XCTAssertEqual(sut.locationTitle, "2024")
+        XCTAssertEqual(sut.locationSubtitle, "Drive › Photos")
+        XCTAssertEqual(sut.enclosingFolders.map(\.name), ["Photos", "Drive"])
+    }
+
+    /// Arrow keys in the icon grid, as in Finder: one item left or right, a row up or down; nothing selected picks
+    /// the first item; past the last row, down lands on the last item.
+    func test_arrowKeysMoveTheSelectionAroundTheIconGrid() async throws {
+        let dir = try makeTemporaryDirectory()
+        for name in ["a", "b", "c", "d", "e", "f", "g"] { try Data().write(to: dir.appendingPathComponent(name)) }
+        let sut = BrowserModel(store: LocalFileStore(), rootPath: dir.path, rootName: "D")
+        await sut.reload()
+        let selected = { sut.selectedItems.map(\.name) }
+
+        sut.moveSelection(.right, columns: 3); XCTAssertEqual(selected(), ["a"])
+        sut.moveSelection(.left, columns: 3);  XCTAssertEqual(selected(), ["a"], "already first")
+        sut.moveSelection(.right, columns: 3); XCTAssertEqual(selected(), ["b"])
+        sut.moveSelection(.down, columns: 3);  XCTAssertEqual(selected(), ["e"])
+        sut.moveSelection(.down, columns: 3);  XCTAssertEqual(selected(), ["g"], "the row below is short: its last item")
+        sut.moveSelection(.down, columns: 3);  XCTAssertEqual(selected(), ["g"], "already on the last row")
+        sut.moveSelection(.up, columns: 3);    XCTAssertEqual(selected(), ["d"])
+        sut.moveSelection(.up, columns: 3);    XCTAssertEqual(selected(), ["a"])
+        sut.moveSelection(.up, columns: 3);    XCTAssertEqual(selected(), ["a"], "already on the first row")
+        sut.click(try XCTUnwrap(sut.visibleItems.first { $0.name == "f" }))
+        sut.moveSelection(.right, columns: 3); XCTAssertEqual(selected(), ["g"], "moves on from the last click")
+    }
+
+    /// Arrow keys in columns: up and down within the folder, right into the selected folder (its first item),
+    /// left back out with that folder selected.
+    func test_arrowKeysGoIntoAndOutOfFoldersInColumns() async throws {
+        let dir = try makeTemporaryDirectory()
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("F"), withIntermediateDirectories: true)
+        for name in ["x", "y"] { try Data().write(to: dir.appendingPathComponent("F/\(name)")) }
+        try Data().write(to: dir.appendingPathComponent("z.txt"))
+        let sut = BrowserModel(store: LocalFileStore(), rootPath: dir.path, rootName: "D")
+        await sut.reload()
+
+        await sut.moveInColumns(.down)
+        XCTAssertEqual(sut.selectedItems.map(\.name), ["F"])
+        await sut.moveInColumns(.right)
+        XCTAssertEqual(URL(fileURLWithPath: sut.currentPath).lastPathComponent, "F")
+        XCTAssertEqual(sut.selectedItems.map(\.name), ["x"])
+        await sut.moveInColumns(.down)
+        XCTAssertEqual(sut.selectedItems.map(\.name), ["y"])
+        await sut.moveInColumns(.right)
+        XCTAssertEqual(sut.selectedItems.map(\.name), ["y"], "a file has nothing to go into")
+        await sut.moveInColumns(.left)
+        XCTAssertEqual(URL(fileURLWithPath: sut.currentPath).standardizedFileURL.path, dir.standardizedFileURL.path)
+        XCTAssertEqual(sut.selectedItems.map(\.name), ["F"])
+        await sut.moveInColumns(.left)
+        XCTAssertEqual(sut.selectedItems.map(\.name), ["F"], "already at the top")
     }
 
     func test_deleteSelection() async {

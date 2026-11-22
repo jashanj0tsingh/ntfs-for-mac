@@ -10,7 +10,7 @@ struct BrowserView: View {
 
     @State private var sortOrder = [KeyPathComparator(\FileItem.name, comparator: .localizedStandard)]
     @State private var previewURL: URL?
-    @State private var showInspector = false
+    @Binding var showInspector: Bool
     @State private var confirmDelete = false
     @State private var isDropTarget = false
     @State private var newName = ""
@@ -18,24 +18,28 @@ struct BrowserView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            PathBar(browser: browser)
-            Divider()
             folder
             Divider()
             statusBar
         }
         .searchable(text: $browser.filter, placement: .toolbar, prompt: "Filter this folder")
         .toolbar { toolbar }
-        .inspector(isPresented: $showInspector) {
-            ItemInspector(drive: drive, browser: browser)
-                .inspectorColumnWidth(min: 240, ideal: 280, max: 360)
+        // Where you are, as Finder shows it: the folder's name, the path under it, and a menu on the title to jump
+        // to any enclosing folder (Apple HIG: toolbars, titles). Blank at the top, which the header names.
+        .navigationTitle(browser.locationTitle)
+        .navigationSubtitle(browser.locationSubtitle)
+        .toolbarTitleMenu {
+            ForEach(browser.enclosingFolders, id: \.url) { folder in
+                Button(folder.name, systemImage: "folder") { Task { await browser.navigate(to: folder.url.path) } }
+            }
         }
         .quickLookPreview($previewURL)
         .focusedSceneValue(\.browser, browser)
+        .focusedSceneValue(\.quickLook, quickLookAction)
         .task { await browser.reload() }
         .onChange(of: sortOrder) { _, order in browser.sort = FileSort(order.first) }
         .confirmationDialog(deleteTitle, isPresented: $confirmDelete) {
-            Button("Delete", role: .destructive) { Task { await browser.deleteSelection() } }
+            Button("Delete", role: .destructive) { model.delete(browser.selectedItems, in: browser) }
         } message: {
             Text("The items are deleted permanently. This can’t be undone.")
         }
@@ -53,12 +57,8 @@ struct BrowserView: View {
             case .list: table
             case .icons:
                 IconGrid(browser: browser, draggable: draggable, open: activate) { contextMenu(for: $0) }
-                    .focusable()
-                    .focusEffectDisabled()
             case .columns:
                 ColumnBrowser(browser: browser, draggable: draggable, open: activate) { contextMenu(for: $0, inCurrentFolder: $1) }
-                    .focusable()
-                    .focusEffectDisabled()
             }
         }
         .background(palette.background.color)
@@ -119,23 +119,23 @@ struct BrowserView: View {
                 HStack(spacing: 8) {
                     FileIcon(item: item)
                     Text(item.name).lineLimit(1)
-                        .foregroundStyle(item.isHidden ? palette.secondaryText.color : palette.text.color)
+                        .foregroundStyle(item.isHidden ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))   // white when selected
                 }
             }
             .width(min: 220, ideal: 360)
             TableColumn("Date Modified", value: \.sortDate) { item in
-                Text(item.modified.map { $0.formatted(Fmt.date) } ?? "—").foregroundStyle(palette.secondaryText.color)
+                Text(item.modified.map { $0.formatted(Fmt.date) } ?? "—").foregroundStyle(.secondary)
             }
             .width(min: 140, ideal: 170)
             TableColumn("Size", value: \.sortSize) { item in
                 Text(item.size.map(Fmt.bytes) ?? "—")
                     .monospacedDigit()
-                    .foregroundStyle(palette.secondaryText.color)
+                    .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .width(min: 70, ideal: 90)
             TableColumn("Kind", value: \.kind) { item in
-                Text(item.kind).foregroundStyle(palette.secondaryText.color)
+                Text(item.kind).foregroundStyle(.secondary)
             }
             .width(min: 80, ideal: 120)
         } rows: {
@@ -156,32 +156,45 @@ struct BrowserView: View {
         }
     }
 
-    /// `inCurrentFolder` is false for items in another column, where only Open, Copy and Skip apply.
+    /// Items' menus act on the items; an empty `items` is a click on the folder's empty space (FolderMenu).
     @ViewBuilder
     private func contextMenu(for items: [FileItem], inCurrentFolder: Bool = true) -> some View {
-        if items.count == 1, let item = items.first {
-            Button(item.isDirectory ? "Open" : "Quick Look") { activate(item) }
-            if inCurrentFolder { Button("Get Info") { showInspector = true } }
-            if browser.isWritable { Button("Rename…") { browser.beginRename(item) } }
-            Divider()
-        }
-        if !items.isEmpty {
-            Button("Copy") { model.copy(items, from: browser) }
-        }
         // Only while a copy that includes these items hasn't reached them yet.
         let skippable = items.filter { model.canSkip($0, in: browser) }
-        if !skippable.isEmpty {
-            Button(skippable.count == 1 ? "Skip in Current Copy" : "Skip \(skippable.count) Items in Current Copy") {
-                for item in skippable { model.skip(item, in: browser) }
+        let entries = FolderMenu.entries(itemCount: items.count, inCurrentFolder: inCurrentFolder,
+                                         isWritable: browser.isWritable, canSkip: !skippable.isEmpty)
+        ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
+            switch entry {
+            case .open:
+                if let item = items.first { Button(item.isDirectory ? "Open" : "Quick Look") { activate(item) } }
+            case .getInfo: Button("Get Info") { showInspector = true }
+            case .rename:
+                if let item = items.first { Button("Rename…") { browser.beginRename(item) } }
+            case .copy: Button("Copy") { model.copy(items, from: browser) }
+            // Dim, don't hide: on a read-only drive these are there but greyed, so it's clear they exist.
+            case .compress:
+                Button(Self.compressTitle(items)) { model.compress(items, in: browser) }.disabled(!browser.isWritable)
+            case .skip:
+                Button(skippable.count == 1 ? "Skip in Current Copy" : "Skip \(skippable.count) Items in Current Copy") {
+                    for item in skippable { model.skip(item, in: browser) }
+                }
+            case .newFolder:
+                Button("New Folder") { Task { await browser.createFolder() } }.disabled(!browser.isWritable)
+            case .paste:
+                Button("Paste") { Task { await model.paste(into: browser) } }
+                    .disabled(!browser.isWritable || !model.canPaste(into: browser))
+            case .delete: Button("Delete…", role: .destructive) { confirmDelete = true }
+            case .divider: Divider()
             }
         }
-        if browser.isWritable && inCurrentFolder {
-            Button("Paste") { Task { await model.paste(into: browser) } }.disabled(!model.canPaste(into: browser))
-            Button("New Folder") { Task { await browser.createFolder() } }
-            if !items.isEmpty {
-                Divider()
-                Button("Delete…", role: .destructive) { confirmDelete = true }
-            }
+    }
+
+    /// "Compress “Name”", or "Compress 3 Items", as Finder words it.
+    static func compressTitle(_ items: [FileItem]) -> String {
+        switch items.count {
+        case 0: "Compress"
+        case 1: "Compress “\(items[0].name)”"
+        default: "Compress \(items.count) Items"
         }
     }
 
@@ -197,17 +210,23 @@ struct BrowserView: View {
 
     // MARK: Status bar & toolbar
 
+    /// Like Finder's status bar: counts and the space available, centred, and nothing critical (Apple HIG: people
+    /// often move windows so the bottom edge is off screen). Read-only is said in the title and the header.
     private var statusBar: some View {
-        HStack(spacing: 10) {
-            let count = browser.visibleItems.count
-            Text(browser.selection.isEmpty ? "\(count) item\(count == 1 ? "" : "s")" : "\(browser.selection.count) of \(count) selected")
-            Spacer()
-            if !browser.isWritable { Label("Read-only", systemImage: "lock.fill").foregroundStyle(palette.warning.color) }
-        }
-        .font(.caption.monospacedDigit())
-        .foregroundStyle(palette.secondaryText.color)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
+        Text(StatusLine.text(itemCount: browser.visibleItems.count, selectedCount: browser.selection.count,
+                             available: model.usage(for: drive).map { Fmt.bytes($0.free) }))
+            .font(.subheadline.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 5)
+    }
+
+    /// Quick Look for the menu bar (⌘Y), when a file is selected. Equal while the file is the same, so the menu
+    /// isn't rebuilt (and this view redrawn) on every update.
+    private var quickLookAction: QuickLookAction? {
+        guard let item = browser.selectedItems.first, !item.isDirectory else { return nil }
+        return QuickLookAction(item: item) { Task { await preview(item) } }
     }
 
     @ToolbarContentBuilder
@@ -217,6 +236,9 @@ struct BrowserView: View {
                 .disabled(!browser.canGoBack)
             Button { Task { await browser.goForward() } } label: { Label("Forward", systemImage: "chevron.right") }
                 .disabled(!browser.canGoForward)
+            Button { Task { await browser.goUp() } } label: { Label("Enclosing Folder", systemImage: "arrow.up") }
+                .help("Go up to the enclosing folder (⌘↑)")
+                .disabled(!browser.canGoUp)
         }
         ToolbarItem {
             Picker("View", selection: $style) {
@@ -238,30 +260,8 @@ struct BrowserView: View {
         ToolbarItemGroup {
             Button { if let item = browser.selectedItems.first { Task { await preview(item) } } } label: { Label("Quick Look", systemImage: "eye") }
                 .disabled(browser.selectedItems.first?.isDirectory != false)
-            Button { showInspector.toggle() } label: { Label("Info", systemImage: "info.circle") }
-                .keyboardShortcut("i", modifiers: .command)
-        }
-    }
-}
-
-private struct PathBar: View {
-    @Environment(\.palette) private var palette
-    let browser: BrowserModel
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 2) {
-                ForEach(Array(browser.breadcrumbs.enumerated()), id: \.offset) { index, crumb in
-                    if index > 0 { Image(systemName: "chevron.compact.right").foregroundStyle(palette.secondaryText.color) }
-                    Button(crumb.name) { Task { await browser.navigate(to: crumb.url.path) } }
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(index == browser.breadcrumbs.count - 1 ? palette.text.color : palette.secondaryText.color)
-                        .fontWeight(index == browser.breadcrumbs.count - 1 ? .semibold : .regular)
-                }
-            }
-            .font(.callout)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
+            Button { showInspector.toggle() } label: { Label("Inspector", systemImage: "info.circle") }
+                .help(showInspector ? "Hide Inspector" : "Show Inspector")
         }
     }
 }

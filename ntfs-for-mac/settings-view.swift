@@ -21,7 +21,7 @@ struct SettingsView: View {
                 LabeledContent("Licence", value: "GPL-2.0-or-later")
                 Text("Writing to NTFS needs no kernel extensions or macFUSE. The drive is opened directly after macOS asks for an administrator password.")
                     .font(.caption)
-                    .foregroundStyle(palette.secondaryText.color)
+                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
@@ -37,7 +37,7 @@ private struct ThemeSwatch: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let p = theme.palette(for: scheme)
+        let p = ThemePalette.standard
         Button(action: action) {
             VStack(spacing: 6) {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -45,8 +45,7 @@ private struct ThemeSwatch: View {
                     .overlay(alignment: .bottomLeading) {
                         HStack(spacing: 3) {
                             Circle().fill(p.accent.color)
-                            Circle().fill(p.accentSecondary.color)
-                            Circle().fill(p.success.color)
+                            Capsule().fill(p.secondaryText.color).frame(width: 22)
                         }
                         .frame(height: 10)
                         .padding(7)
@@ -55,6 +54,7 @@ private struct ThemeSwatch: View {
                         Capsule().fill(p.text.color.opacity(0.8)).frame(width: 34, height: 4).padding(8)
                     }
                     .frame(width: 84, height: 56)
+                    .environment(\.colorScheme, theme.colorScheme ?? scheme)   // preview in that appearance
                     .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .strokeBorder(selected ? p.accent.color : .secondary.opacity(0.3), lineWidth: selected ? 2.5 : 1))
                 Text(theme.displayName).font(.caption)

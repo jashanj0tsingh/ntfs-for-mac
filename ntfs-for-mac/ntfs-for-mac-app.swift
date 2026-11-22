@@ -63,6 +63,8 @@ struct AppCommands: Commands {
     @Bindable var themes: ThemeStore
     @FocusedValue(\.browser) private var browser
     @FocusedValue(\.appModel) private var model
+    @FocusedValue(\.inspectorShown) private var inspectorShown
+    @FocusedValue(\.quickLook) private var quickLook
     @AppStorage("folderViewStyle") private var style: FolderViewStyle = .list
 
     var body: some Commands {
@@ -72,6 +74,32 @@ struct AppCommands: Commands {
                 .disabled(browser?.isWritable != true)
             Button("Rename…") { browser?.beginRename() }
                 .disabled(browser?.canRename != true)
+            Button(BrowserView.compressTitle(browser?.selectedItems ?? [])) {
+                if let browser { model?.compress(browser.selectedItems, in: browser) }
+            }
+            .disabled(browser?.canCompress != true || model == nil)
+            Divider()
+            Button("Quick Look") { quickLook?.run() }
+                .keyboardShortcut("y", modifiers: .command)
+                .disabled(quickLook == nil)
+            Button(inspectorShown?.wrappedValue == true ? "Hide Inspector" : "Show Inspector") {
+                inspectorShown?.wrappedValue.toggle()
+            }
+            .keyboardShortcut("i", modifiers: .command)
+            .disabled(inspectorShown == nil)
+            // Every toolbar action is in the menu bar too (Apple HIG).
+            if let model, let drive = model.selectedDrive, drive.kind == .external {
+                Divider()
+                if model.isWriting(drive) || drive.needsWriteEnable {
+                    Button(model.isWriting(drive) ? "Finish Writing" : "Enable Writing") {
+                        Task { model.isWriting(drive) ? await model.finishWriting(drive) : await model.enableWriting(drive) }
+                    }
+                    .disabled(model.activity(for: drive) != .idle)
+                }
+                Button("Eject “\(drive.name)”") { Task { await model.eject(drive) } }
+                    .keyboardShortcut("e", modifiers: .command)
+                    .disabled(model.activity(for: drive) != .idle)
+            }
         }
         CommandGroup(before: .toolbar) {
             ForEach(FolderViewStyle.allCases) { option in
@@ -105,4 +133,13 @@ struct AppCommands: Commands {
 extension FocusedValues {
     @Entry var browser: BrowserModel?
     @Entry var appModel: AppModel?
+    @Entry var inspectorShown: Binding<Bool>?
+    @Entry var quickLook: QuickLookAction?
+}
+
+/// Quick Look on the selected file, for the menu bar. Compares by file only.
+struct QuickLookAction: Equatable {
+    let item: FileItem
+    let run: () -> Void
+    static func == (a: Self, b: Self) -> Bool { a.item == b.item }
 }

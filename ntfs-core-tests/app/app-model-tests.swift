@@ -607,37 +607,154 @@ final class AppModelTests: XCTestCase {
     }
 
     func test_failedTransfersStayVisibleUntilDismissed() async throws {
-        let sut = makeSUT(externals: [])
+        let sut = makeSUT(endedCopyLingers: .milliseconds(50))
         await sut.refresh()
         let job = sut.startTransfer(sources: ["/nope/\(UUID())"], from: LocalFileStore(), into: home.path, on: LocalFileStore(), title: "x")
         await job.finished()
         if case .failed = job.progress.snapshot.state {} else { XCTFail("expected failure") }
-        XCTAssertEqual(sut.transfers.count, 1)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(sut.transfers.count, 1, "a failure never goes away on its own")
         sut.dismiss(job)
         XCTAssertTrue(sut.transfers.isEmpty)
     }
 
-    func test_finishedAndCancelledTransfersStayVisibleUntilDismissed() async throws {
-        let sut = makeSUT(externals: [])
-        await sut.refresh()
-        let src = home.appendingPathComponent("Done-\(UUID())")
-        try Data("hi".utf8).write(to: src)
-        let out = home.appendingPathComponent("Out-\(UUID())")
-        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+    func test_aFinishedJobStaysHalfAMinuteByDefault() {
+        XCTAssertEqual(AppModel.endedJobStays, .seconds(30))
+    }
 
-        let done = sut.startTransfer(sources: [src.path], from: LocalFileStore(), into: out.path, on: LocalFileStore(), title: "done")
+    /// The panel is a stack: the job started last is on top.
+    func test_theNewestJobIsFirst() async throws {
+        let sut = makeSUT(endedCopyLingers: .seconds(60))
+        await sut.refresh()
+        let first = sut.startTransfer(sources: ["/nope/\(UUID())"], from: LocalFileStore(), into: home.path, on: LocalFileStore(), title: "first")
+        let second = sut.startTransfer(sources: ["/nope/\(UUID())"], from: LocalFileStore(), into: home.path, on: LocalFileStore(), title: "second")
+        XCTAssertTrue(sut.transfers.first === second)
+        XCTAssertTrue(sut.transfers.last === first)
+        await first.finished(); await second.finished()
+    }
+
+    func test_aFinishedOrCancelledCopyStaysAWhileThenGoesAway() async throws {
+        let sut = makeSUT(endedCopyLingers: .milliseconds(300))
+        await sut.refresh()
+        let out = try makeTemporaryDirectory()
+
+        let done = sut.startTransfer(sources: [try smallFile().path], from: LocalFileStore(), into: out.path,
+                                     on: LocalFileStore(), title: "done")
         await done.finished()
         XCTAssertEqual(done.progress.snapshot.state, .finished)
+        XCTAssertTrue(sut.transfers.contains { $0 === done }, "still on screen right after finishing")
 
-        let stopped = sut.startTransfer(sources: [src.path], from: LocalFileStore(), into: out.path, on: LocalFileStore(), title: "stopped")
+        let (stopped, gated) = try startGatedCopy(on: sut, into: out)
+        await gated.waitUntilGateIsHit()
         stopped.cancel()
+        gated.openGate()
         await stopped.finished()
         XCTAssertEqual(stopped.progress.snapshot.state, .cancelled)
+        XCTAssertTrue(sut.transfers.contains { $0 === stopped }, "still on screen right after cancelling")
 
-        XCTAssertEqual(sut.transfers.map(\.title), ["done", "stopped"], "only the user dismisses a finished copy")
-        sut.dismiss(done)
-        sut.dismiss(stopped)
-        XCTAssertTrue(sut.transfers.isEmpty)
+        try await waitUntil { sut.transfers.isEmpty }
+        XCTAssertTrue(sut.transfers.isEmpty, "gone on their own after a while")
+    }
+
+    func test_clearFinishedRemovesEveryEndedCopyButNotARunningOne() async throws {
+        let sut = makeSUT(endedCopyLingers: .seconds(60))
+        await sut.refresh()
+        let out = try makeTemporaryDirectory()
+        let failed = sut.startTransfer(sources: ["/nope/\(UUID())"], from: LocalFileStore(), into: out.path,
+                                       on: LocalFileStore(), title: "failed")
+        await failed.finished()
+        let done = sut.startTransfer(sources: [try smallFile().path], from: LocalFileStore(), into: out.path,
+                                     on: LocalFileStore(), title: "done")
+        await done.finished()
+        let (running, gated) = try startGatedCopy(on: sut, into: out)
+        await gated.waitUntilGateIsHit()
+
+        XCTAssertEqual(sut.endedTransferCount, 2)
+        sut.dismissEnded()
+        XCTAssertEqual(sut.transfers.map(\.title), ["gated"])
+        XCTAssertEqual(sut.endedTransferCount, 0)
+
+        gated.openGate()
+        await running.finished()
+    }
+
+    func test_cancellingEveryCopyLeavesEndedOnesAlone() async throws {
+        let sut = makeSUT(endedCopyLingers: .seconds(60))
+        await sut.refresh()
+        let out = try makeTemporaryDirectory()
+        let done = sut.startTransfer(sources: [try smallFile().path], from: LocalFileStore(), into: out.path,
+                                     on: LocalFileStore(), title: "done")
+        await done.finished()
+        sut.cancelAllTransfers()
+        XCTAssertFalse(done.progress.isCancelled, "a finished copy is not marked as cancelled")
+    }
+
+    func test_compressZipsBesideTheItemAndTheFolderShowsIt() async throws {
+        let sut = makeSUT(externals: [])
+        await sut.refresh()
+        let mac = try XCTUnwrap(sut.browser(for: sut.drives[0]))
+        let name = "Zippy-\(UUID().uuidString.prefix(6))"
+        let folder = home.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(String(repeating: "zip me ", count: 1000).utf8).write(to: folder.appendingPathComponent("a.txt"))
+        await mac.reload()
+        let item = try XCTUnwrap(mac.items.first { $0.name == name })
+
+        let job = try XCTUnwrap(sut.compress([item], in: mac))
+        XCTAssertEqual(job.title, "Compressing “\(name)”")
+        await job.finished()
+
+        XCTAssertEqual(job.progress.snapshot.state, .finished)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path + ".zip"))
+        XCTAssertTrue(mac.items.contains { $0.name == name + ".zip" }, "listed without a manual refresh")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path + "/a.txt"), "the original stays")
+    }
+
+    func test_compressOnAReadOnlyDriveSaysWhy() async throws {
+        let sut = makeSUT(externals: [])
+        await sut.refresh()
+        try Data("x".utf8).write(to: home.appendingPathComponent("ro.txt"))
+        let readOnly = BrowserModel(store: LocalFileStore(isWritable: false), rootPath: home.path, rootName: "RO")
+        await readOnly.reload()
+        let item = try XCTUnwrap(readOnly.items.first { $0.name == "ro.txt" })
+        XCTAssertNil(sut.compress([item], in: readOnly))
+        XCTAssertEqual(sut.errorMessage, TransferError.destinationReadOnly.localizedDescription)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: home.path + "/ro.txt.zip"))
+    }
+
+    func test_deleteRunsAsAJobWithProgressAndTheFolderUpdates() async throws {
+        let sut = makeSUT(externals: [])
+        await sut.refresh()
+        let mac = try XCTUnwrap(sut.browser(for: sut.drives[0]))
+        let name = "Doomed-\(UUID().uuidString.prefix(6))"
+        let folder = home.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("In"), withIntermediateDirectories: true)
+        for i in 0..<5 { try Data(count: 10).write(to: folder.appendingPathComponent("In/f\(i)")) }
+        await mac.reload()
+        let item = try XCTUnwrap(mac.items.first { $0.name == name })
+
+        let job = try XCTUnwrap(sut.delete([item], in: mac))
+        XCTAssertEqual(job.title, "Deleting “\(name)”")
+        XCTAssertEqual(job.kind, .delete)
+        XCTAssertFalse(sut.canSkip(item, in: mac), "Skip in Current Copy is for copies")
+        await job.finished()
+
+        XCTAssertEqual(job.progress.snapshot.state, .finished)
+        XCTAssertEqual(job.progress.snapshot.completedFiles, 5)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        XCTAssertFalse(mac.items.contains { $0.name == name }, "gone from the list without a manual refresh")
+    }
+
+    func test_deleteOnAReadOnlyDriveSaysWhy() async throws {
+        let sut = makeSUT(externals: [])
+        await sut.refresh()
+        try Data("x".utf8).write(to: home.appendingPathComponent("keep.txt"))
+        let readOnly = BrowserModel(store: LocalFileStore(isWritable: false), rootPath: home.path, rootName: "RO")
+        await readOnly.reload()
+        let item = try XCTUnwrap(readOnly.items.first { $0.name == "keep.txt" })
+        XCTAssertNil(sut.delete([item], in: readOnly))
+        XCTAssertEqual(sut.errorMessage, TransferError.destinationReadOnly.localizedDescription)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: home.path + "/keep.txt"))
     }
 
     func test_doesNotLeak() async {
@@ -647,6 +764,34 @@ final class AppModelTests: XCTestCase {
     }
 
     // MARK: helpers
+
+    private func makeSUT(endedCopyLingers: Duration) -> AppModel {
+        AppModel(drives: FakeDriveListing(home: home, externals: []),
+                 sessions: WriteSessionManager(runner: makeRunner(), opener: FakeOpener(image: nil)),
+                 pasteboard: SystemPasteboard(board),
+                 previews: PreviewStager(cacheDirectory: home.appendingPathComponent(".previews")),
+                 log: RecordingTransferLog(), endedCopyLingers: endedCopyLingers)
+    }
+
+    private func smallFile() throws -> URL {
+        let file = try makeTemporaryDirectory().appendingPathComponent("small.txt")
+        try Data("hi".utf8).write(to: file)
+        return file
+    }
+
+    /// A copy titled "gated" that holds once it reaches its "Slow" folder, until the gate opens.
+    private func startGatedCopy(on sut: AppModel, into out: URL) throws -> (TransferJob, GatedStore) {
+        let root = try makeTemporaryDirectory().appendingPathComponent("Root")
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Slow"), withIntermediateDirectories: true)
+        let source = GatedStore(gating: root.appendingPathComponent("Slow").path)
+        let job = sut.startTransfer(sources: [root.path], from: source, into: out.path, on: LocalFileStore(), title: "gated")
+        return (job, source)
+    }
+
+    private func waitUntil(_ condition: () -> Bool, timeout: TimeInterval = 3) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() && Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+    }
 
     private func makeSUT(externals: [Drive]?, image: NTFSImage? = nil) -> AppModel {
         makeSUT(listing: FakeDriveListing(home: home, externals: externals), image: image)

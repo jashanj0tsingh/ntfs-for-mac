@@ -35,15 +35,19 @@ targets:
       - path: vendor/ntfs-3g/libntfs-3g
         compilerFlags: ["-w"]          # upstream code: don't fail our -Werror build on its warnings
       - path: ntfs-bridge/ntfs-bridge.c
+      - path: vendor/miniz/miniz.c
+        compilerFlags: ["-w"]          # upstream code, like libntfs-3g
+      - path: ntfs-bridge/zip-bridge.c
     settings:
       base:
         PRODUCT_NAME: ntfs3g
         # Not "$(inherited)": Xcode's Debug config adds DEBUG=1, which turns on libntfs-3g's per-operation
         # trace logging and extra checks, and it slowed real-drive copies badly.
-        GCC_PREPROCESSOR_DEFINITIONS: ["HAVE_CONFIG_H=1"]
+        GCC_PREPROCESSOR_DEFINITIONS: ["HAVE_CONFIG_H=1", "MINIZ_NO_STDIO=1", "MINIZ_NO_ZLIB_COMPATIBLE_NAMES=1"]
         HEADER_SEARCH_PATHS:
           - "$(SRCROOT)/vendor/ntfs-3g"
           - "$(SRCROOT)/vendor/ntfs-3g/include/ntfs-3g"
+          - "$(SRCROOT)/vendor/miniz"
           - "$(SRCROOT)/ntfs-bridge/include"
         CLANG_WARN_DOCUMENTATION_COMMENTS: NO
         GCC_OPTIMIZATION_LEVEL[config=Release]: "3"   # hot path for every byte copied

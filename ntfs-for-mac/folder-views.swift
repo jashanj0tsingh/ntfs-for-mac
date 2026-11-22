@@ -58,21 +58,37 @@ struct IconGrid<Menu: View>: View {
     let open: (FileItem) -> Void
     @ViewBuilder let menu: ([FileItem]) -> Menu
 
+    private static var cellMinimum: CGFloat { 104 }
+    private static var cellSpacing: CGFloat { 6 }
+    private static var padding: CGFloat { 16 }
+
     var body: some View {
         GeometryReader { geo in
+            // How many icons fit a row, as the adaptive grid lays them out: what ↑ and ↓ move by.
+            let columns = max(1, Int((geo.size.width - 2 * Self.padding + Self.cellSpacing) / (Self.cellMinimum + Self.cellSpacing)))
+            ScrollViewReader { proxy in
             ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 104, maximum: 128), spacing: 6, alignment: .top)], spacing: 10) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: Self.cellMinimum, maximum: 128), spacing: Self.cellSpacing, alignment: .top)], spacing: 10) {
                     ForEach(browser.visibleItems) { item in
                         IconCell(item: item, isSelected: browser.selection.contains(item.id))
+                            .id(item.id)
                             .onTapGesture { click(item) }
                             .contextMenu { menu(browser.selection.contains(item.id) ? browser.selectedItems : [item]) }
                             .modifier(DragOut(item: item, enabled: draggable))
                     }
                 }
-                .padding(16)
+                .padding(Self.padding)
                 .frame(maxWidth: .infinity, minHeight: geo.size.height, alignment: .top)
                 .contentShape(Rectangle())
                 .onTapGesture { browser.selection = [] }        // a click on empty space clears the selection
+                .contextMenu { menu([]) }                       // and a right-click there is the folder's own menu
+            }
+            .focusable()
+            .focusEffectDisabled()
+            .onMoveCommand { direction in browser.moveSelection(SelectionMove(direction), columns: columns) }
+            .onChange(of: browser.selection) { _, selection in
+                if selection.count == 1, let id = selection.first { proxy.scrollTo(id) }   // keep it in view
+            }
             }
         }
     }
@@ -136,6 +152,20 @@ struct ColumnBrowser<Menu: View>: View {
                 withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(paths.last, anchor: .trailing) }
             }
         }
+        .focusable()
+        .focusEffectDisabled()
+        .onMoveCommand { direction in Task { await browser.moveInColumns(SelectionMove(direction)) } }
+    }
+}
+
+extension SelectionMove {
+    init(_ direction: MoveCommandDirection) {
+        switch direction {
+        case .left: self = .left
+        case .right: self = .right
+        case .up: self = .up
+        default: self = .down
+        }
     }
 }
 
@@ -165,9 +195,12 @@ private struct FolderColumn<Menu: View>: View {
                 }
             }
             .padding(6)
+            .frame(maxWidth: .infinity, alignment: .top)
         }
+        .contentShape(Rectangle())
+        .contextMenu { menu([], isCurrent) }        // empty space: New Folder, Paste (current column only)
         .overlay {
-            if shown.isEmpty && !isCurrent { Text("Empty").font(.callout).foregroundStyle(palette.secondaryText.color) }
+            if shown.isEmpty && !isCurrent { Text("Empty").font(.callout).foregroundStyle(.secondary) }
         }
         .task(id: "\(path)#\(browser.revision)#\(browser.sort.hashValue)") {
             if !isCurrent { items = await browser.listing(of: path) }

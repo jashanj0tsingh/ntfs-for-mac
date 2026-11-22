@@ -14,7 +14,7 @@ enum Fmt {
     static let date: Date.FormatStyle = .dateTime.day().month(.abbreviated).year().hour().minute()
 }
 
-/// Bar for work whose total isn't known yet: a short gradient segment slides across, so it's clearly alive.
+/// Bar for work whose total isn't known yet: a short accent segment slides across, so it's clearly alive.
 struct ScanningBar: View {
     var height: CGFloat = 6
     @Environment(\.palette) private var palette
@@ -25,9 +25,9 @@ struct ScanningBar: View {
             GeometryReader { geo in
                 let segment = geo.size.width * 0.3
                 ZStack(alignment: .leading) {
-                    Capsule().fill(palette.separator.color)
+                    Capsule().fill(palette.accent.track)
                     Capsule()
-                        .fill(LinearGradient(colors: [palette.accent.color, palette.accentSecondary.color], startPoint: .leading, endPoint: .trailing))
+                        .fill(palette.accent.color)
                         .frame(width: segment)
                         .offset(x: (geo.size.width + segment) * phase - segment)
                 }
@@ -50,9 +50,9 @@ struct FillingBar: View {
         GeometryReader { geo in
             let filled = max(height, geo.size.width * min(max(fraction, 0), 1))
             ZStack(alignment: .leading) {
-                Capsule().fill(palette.separator.color)
+                Capsule().fill(palette.accent.track)
                 Capsule()
-                    .fill(LinearGradient(colors: [palette.accent.color, palette.accentSecondary.color], startPoint: .leading, endPoint: .trailing))
+                    .fill(palette.accent.color)
                     .overlay(alignment: .leading) { if isMoving { Sheen(width: filled) } }
                     .clipShape(Capsule())
                     .frame(width: filled)
@@ -71,7 +71,7 @@ struct FillingBar: View {
             TimelineView(.animation(minimumInterval: 1 / 30)) { context in
                 let phase = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.8) / 1.8
                 let band = max(width * 0.35, 24)
-                LinearGradient(colors: [.white.opacity(0), .white.opacity(0.45), .white.opacity(0)], startPoint: .leading, endPoint: .trailing)
+                LinearGradient(colors: [.white.opacity(0), .white.opacity(0.3), .white.opacity(0)], startPoint: .leading, endPoint: .trailing)
                     .frame(width: band)
                     .offset(x: (width + band) * phase - band)
             }
@@ -80,8 +80,8 @@ struct FillingBar: View {
     }
 }
 
-/// Data done (green) against data left (soft red), with the percentage in the middle. Spins while the
-/// total is still being counted; shows a tick when done and a warning sign when the copy failed.
+/// Data done in the accent over the accent's track, with the percentage in the middle. Spins while the total is
+/// still being counted. Status colours only for an outcome: a green tick when done, a red warning when it failed.
 struct ProgressRing: View {
     var fraction: Double?
     var label: String?
@@ -92,14 +92,14 @@ struct ProgressRing: View {
     var body: some View {
         ZStack {
             if let fraction {
-                Circle().stroke(palette.danger.color.opacity(0.22), lineWidth: lineWidth)
+                Circle().stroke(palette.accent.track, lineWidth: lineWidth)
                 Circle()
                     .trim(from: 0, to: min(max(fraction, 0), 1))
-                    .stroke(palette.success.color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                    .stroke(ringColor, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                     .animation(.easeOut(duration: 0.4), value: fraction)
             } else {
-                Circle().stroke(palette.separator.color, lineWidth: lineWidth)
+                Circle().stroke(palette.accent.track, lineWidth: lineWidth)
                 TimelineView(.animation(minimumInterval: 1 / 30)) { context in
                     let turn = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.2) / 1.2
                     Circle()
@@ -115,6 +115,15 @@ struct ProgressRing: View {
         .accessibilityLabel(label.map { "\($0) copied" } ?? "Counting")
     }
 
+    private var ringColor: Color {
+        switch state {
+        case .finished: palette.success.color
+        case .failed: palette.danger.color
+        case .cancelled: palette.secondaryText.color
+        default: palette.accent.color
+        }
+    }
+
     @ViewBuilder private var center: some View {
         switch state {
         case .finished:
@@ -127,24 +136,28 @@ struct ProgressRing: View {
                     .minimumScaleFactor(0.7)
             } else {
                 Image(systemName: "magnifyingglass").font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(palette.secondaryText.color)
+                    .foregroundStyle(.secondary)
             }
         }
     }
 }
 
-/// Thin used/free bar with the theme's violet→pink gradient.
+/// How full a drive is: the accent over a lighter step of it, turning warning past 90 % and danger past 97 %
+/// (ThemePalette.meter). On a selected row, whose background is the accent, it's drawn in white.
 struct CapacityBar: View {
     var used: Double
     var height: CGFloat = 6
     @Environment(\.palette) private var palette
+    @Environment(\.backgroundProminence) private var prominence
 
     var body: some View {
+        let onAccent = prominence == .increased
+        let fill = onAccent ? Color.white : palette.meter(used).color
         GeometryReader { geo in
             ZStack(alignment: .leading) {
-                Capsule().fill(palette.separator.color)
+                Capsule().fill(onAccent ? Color.white.opacity(0.3) : palette.meter(used).track)
                 Capsule()
-                    .fill(LinearGradient(colors: [palette.accent.color, palette.accentSecondary.color], startPoint: .leading, endPoint: .trailing))
+                    .fill(fill)
                     .frame(width: max(height, geo.size.width * min(max(used, 0), 1)))
             }
         }
@@ -175,7 +188,7 @@ struct InfoRow: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(label).foregroundStyle(palette.secondaryText.color)
+            Text(label).foregroundStyle(.secondary)
             Spacer(minLength: 16)
             Text(value)
                 .font(mono ? .callout.monospaced() : .callout)
@@ -188,18 +201,23 @@ struct InfoRow: View {
     }
 }
 
+/// A pill: neutral capsule, text in the secondary text colour, and an icon carrying any meaning (a status colour,
+/// or the secondary colour when it's just a fact like "NTFS").
 struct Badge: View {
     var text: String
     var systemImage: String
-    var tint: Color
+    var tint: Color? = nil
+    @Environment(\.palette) private var palette
 
     var body: some View {
-        Label(text, systemImage: systemImage)
-            .font(.caption.weight(.medium))
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .foregroundStyle(tint)
-            .background(tint.opacity(0.14), in: Capsule())
+        HStack(spacing: 4) {
+            Image(systemName: systemImage).foregroundStyle(tint ?? palette.secondaryText.color)
+            Text(text).foregroundStyle(.secondary)
+        }
+        .font(.caption.weight(.medium))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(palette.fill.color, in: Capsule())
     }
 }
 
@@ -210,7 +228,7 @@ struct SectionLabel: View {
         Text(text.uppercased())
             .font(.caption2.weight(.semibold))
             .tracking(0.8)
-            .foregroundStyle(palette.secondaryText.color)
+            .foregroundStyle(.secondary)
     }
 }
 
