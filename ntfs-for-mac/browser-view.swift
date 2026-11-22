@@ -10,7 +10,7 @@ struct BrowserView: View {
 
     @State private var sortOrder = [KeyPathComparator(\FileItem.name, comparator: .localizedStandard)]
     @State private var previewURL: URL?
-    @State private var showInspector = false
+    @Binding var showInspector: Bool
     @State private var confirmDelete = false
     @State private var isDropTarget = false
     @State private var newName = ""
@@ -18,20 +18,20 @@ struct BrowserView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            PathBar(browser: browser)
-            Divider()
+            // At the top of the drive the window title already names it; the path bar earns its place deeper in.
+            if browser.breadcrumbs.count > 1 {
+                PathBar(browser: browser)
+                Divider()
+            }
             folder
             Divider()
             statusBar
         }
         .searchable(text: $browser.filter, placement: .toolbar, prompt: "Filter this folder")
         .toolbar { toolbar }
-        .inspector(isPresented: $showInspector) {
-            ItemInspector(drive: drive, browser: browser)
-                .inspectorColumnWidth(min: 240, ideal: 280, max: 360)
-        }
         .quickLookPreview($previewURL)
         .focusedSceneValue(\.browser, browser)
+        .focusedSceneValue(\.quickLook, quickLookAction)
         .task { await browser.reload() }
         .onChange(of: sortOrder) { _, order in browser.sort = FileSort(order.first) }
         .confirmationDialog(deleteTitle, isPresented: $confirmDelete) {
@@ -209,17 +209,23 @@ struct BrowserView: View {
 
     // MARK: Status bar & toolbar
 
+    /// Like Finder's status bar: counts and the space available, centred, and nothing critical (Apple HIG: people
+    /// often move windows so the bottom edge is off screen). Read-only is said in the title and the header.
     private var statusBar: some View {
-        HStack(spacing: 10) {
-            let count = browser.visibleItems.count
-            Text(browser.selection.isEmpty ? "\(count) item\(count == 1 ? "" : "s")" : "\(browser.selection.count) of \(count) selected")
-            Spacer()
-            if !browser.isWritable { Label("Read-only", systemImage: "lock.fill").foregroundStyle(palette.warning.color) }
-        }
-        .font(.caption.monospacedDigit())
-        .foregroundStyle(palette.secondaryText.color)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
+        Text(StatusLine.text(itemCount: browser.visibleItems.count, selectedCount: browser.selection.count,
+                             available: model.usage(for: drive).map { Fmt.bytes($0.free) }))
+            .font(.subheadline.monospacedDigit())
+            .foregroundStyle(palette.secondaryText.color)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 5)
+    }
+
+    /// Quick Look for the menu bar (⌘Y), when a file is selected. Equal while the file is the same, so the menu
+    /// isn't rebuilt (and this view redrawn) on every update.
+    private var quickLookAction: QuickLookAction? {
+        guard let item = browser.selectedItems.first, !item.isDirectory else { return nil }
+        return QuickLookAction(item: item) { Task { await preview(item) } }
     }
 
     @ToolbarContentBuilder
@@ -250,8 +256,8 @@ struct BrowserView: View {
         ToolbarItemGroup {
             Button { if let item = browser.selectedItems.first { Task { await preview(item) } } } label: { Label("Quick Look", systemImage: "eye") }
                 .disabled(browser.selectedItems.first?.isDirectory != false)
-            Button { showInspector.toggle() } label: { Label("Info", systemImage: "info.circle") }
-                .keyboardShortcut("i", modifiers: .command)
+            Button { showInspector.toggle() } label: { Label("Inspector", systemImage: "info.circle") }
+                .help(showInspector ? "Hide Inspector" : "Show Inspector")
         }
     }
 }

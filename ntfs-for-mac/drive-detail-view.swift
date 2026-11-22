@@ -1,21 +1,35 @@
 import SwiftUI
 import NTFSCore
 
-/// Header card with the drive's basic info and actions, above its file browser.
+/// A drive: a slim strip with its format, state and capacity, then its folders. The drive's actions (Enable
+/// Writing, Eject) live in the toolbar and the File menu; the inspector is a column beside all of it.
 struct DriveDetailView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var palette
     let drive: Drive
+    @State private var showInspector = false
 
     var body: some View {
         VStack(spacing: 0) {
             DriveHeader(drive: drive)
-                .padding([.horizontal, .top], 16)
-                .padding(.bottom, 10)
+            Divider()
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)   // header stays put whatever is below
+        // Beside the header and the folder alike, so opening it narrows both instead of covering the header.
+        .inspector(isPresented: $showInspector) {
+            Group {
+                if let browser = model.browser(for: drive) {
+                    ItemInspector(drive: drive, browser: browser)
+                } else {
+                    ContentUnavailableView("No Selection", systemImage: "info.circle")
+                }
+            }
+            .inspectorColumnWidth(min: 240, ideal: 280, max: 360)
+        }
+        .toolbar { driveActions }
+        .focusedSceneValue(\.inspectorShown, $showInspector)
         .animation(.easeOut(duration: 0.2), value: model.activity(for: drive))
         .navigationTitle(drive.name)
         .navigationSubtitle(subtitle)
@@ -38,7 +52,7 @@ struct DriveDetailView: View {
 
     @ViewBuilder private var content: some View {
         if forcedState == nil, let browser = model.browser(for: drive) {
-            BrowserView(drive: drive, browser: browser)
+            BrowserView(drive: drive, browser: browser, showInspector: $showInspector)
         } else {
             switch forcedState ?? model.activity(for: drive) {
             case .openingForWriting:
@@ -61,10 +75,33 @@ struct DriveDetailView: View {
                             .buttonStyle(.glass)
                         if drive.fileSystem == .ntfs {
                             Button("Enable Writing") { Task { await model.enableWriting(drive) } }
-                                .buttonStyle(.glassProminent)
                         }
                     }
                     .controlSize(.large)
+                }
+            }
+        }
+    }
+
+    /// The one prominent toolbar action (Apple HIG: trailing, one per window), with Eject beside it.
+    @ToolbarContentBuilder private var driveActions: some ToolbarContent {
+        if drive.kind == .external {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button { Task { await model.eject(drive) } } label: { Label("Eject", systemImage: "eject") }
+                    .help("Eject “\(drive.name)”")
+                    .disabled(model.activity(for: drive) != .idle)
+                if drive.fileSystem == .ntfs {
+                    if model.isWriting(drive) {
+                        Button { Task { await model.finishWriting(drive) } } label: { Label("Finish Writing", systemImage: "checkmark") }
+                            .labelStyle(.titleAndIcon)
+                            .help("Save changes and hand the drive back to Finder")
+                            .disabled(model.activity(for: drive) != .idle)
+                    } else {
+                        Button { Task { await model.enableWriting(drive) } } label: { Label("Enable Writing", systemImage: "pencil") }
+                            .labelStyle(.titleAndIcon)
+                            .help("macOS asks for an administrator password; the drive leaves Finder until you finish")
+                            .disabled(model.activity(for: drive) != .idle)
+                    }
                 }
             }
         }
@@ -130,71 +167,48 @@ private struct DriveHeader: View {
     private var info: NTFSVolumeInfo? { model.volumeInfo(for: drive) }
 
     var body: some View {
-        Card {
-            HStack(alignment: .top, spacing: 14) {
-                Image(systemName: drive.symbol)
-                    .font(.system(size: 26, weight: .light))
-                    .foregroundStyle(palette.accent.color)
-                    .frame(width: 50, height: 50)
-                    .background(palette.accent.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(info?.label.isEmpty == false ? info!.label : drive.name)
-                        .font(.title2.weight(.semibold))
-                        .fontDesign(.rounded)
-                    HStack(spacing: 6) {
-                        Badge(text: drive.fileSystem.displayName, systemImage: "internaldrive", tint: palette.accent.color)
-                        if let bus = drive.busProtocol { Badge(text: bus, systemImage: "cable.connector", tint: palette.secondaryText.color) }
-                        statusBadge
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: drive.symbol)
+                .font(.title2)
+                .foregroundStyle(palette.accent.color)
+                .frame(width: 28)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 10) {
+                    Text(details).foregroundStyle(palette.secondaryText.color)
+                    state
+                    Spacer(minLength: 12)
+                    if let usage = model.usage(for: drive) {
+                        Text("\(Fmt.bytes(usage.used)) used of \(Fmt.bytes(usage.total)) · \(Fmt.bytes(usage.free)) available")
+                            .monospacedDigit()
+                            .foregroundStyle(palette.secondaryText.color)
+                            .lineLimit(1)
                     }
                 }
-                Spacer()
-                actions
-            }
-            if let usage = model.usage(for: drive) {
-                VStack(alignment: .leading, spacing: 6) {
-                    CapacityBar(used: usage.fraction, height: 8)
-                    HStack {
-                        Text("\(Fmt.bytes(usage.used)) used of \(Fmt.bytes(usage.total))")
-                        Spacer()
-                        Text("\(Fmt.bytes(usage.free)) free")
-                    }
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(palette.secondaryText.color)
-                }
+                .font(.callout)
+                if let usage = model.usage(for: drive) { CapacityBar(used: usage.fraction, height: 6) }
             }
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
     }
 
-    @ViewBuilder private var statusBadge: some View {
-        if let info, info.isReadOnly {
-            Badge(text: info.wasDirty ? "Windows hibernated — read-only" : "Read-only", systemImage: "exclamationmark.triangle.fill", tint: palette.warning.color)
-        } else if model.isWriting(drive) || drive.isWritable {
-            Badge(text: "Writable", systemImage: "checkmark.circle.fill", tint: palette.success.color)
-        } else {
-            Badge(text: "Read-only", systemImage: "lock.fill", tint: palette.warning.color)
-        }
+    /// "NTFS · USB"
+    private var details: String {
+        ([drive.fileSystem.displayName] + (drive.busProtocol.map { [$0] } ?? [])).joined(separator: " · ")
     }
 
-    @ViewBuilder private var actions: some View {
-        if drive.kind == .external {
-            HStack(spacing: 8) {
-                if drive.fileSystem == .ntfs {
-                    if model.isWriting(drive) {
-                        Button { Task { await model.finishWriting(drive) } } label: { Label("Finish Writing", systemImage: "checkmark") }
-                            .buttonStyle(.glass)
-                            .help("Flush changes and hand the drive back to Finder")
-                    } else {
-                        Button { Task { await model.enableWriting(drive) } } label: { Label("Enable Writing", systemImage: "pencil") }
-                            .buttonStyle(.glassProminent)
-                            .help("macOS asks for an administrator password; the drive leaves Finder until you finish")
-                    }
-                }
-                Button { Task { await model.eject(drive) } } label: { Image(systemName: "eject.fill") }
-                    .buttonStyle(.glass)
-                    .help("Eject")
+    /// Read-only is a state, not a problem, so it's quiet; only a hibernated Windows drive gets the warning colour.
+    @ViewBuilder private var state: some View {
+        if let info, info.isReadOnly, info.wasDirty {
+            Label("Windows hibernated — read-only", systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(palette.warning.color)
+        } else if drive.kind == .external {
+            if (model.isWriting(drive) || drive.isWritable) && info?.isReadOnly != true {
+                Label("Read & Write", systemImage: "pencil").foregroundStyle(palette.success.color)
+            } else {
+                Label("Read-only", systemImage: "lock.fill").foregroundStyle(palette.secondaryText.color)
             }
-            .controlSize(.large)
-            .disabled(model.activity(for: drive) != .idle)
         }
     }
 }
