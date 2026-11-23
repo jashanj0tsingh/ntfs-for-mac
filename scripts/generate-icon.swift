@@ -1,5 +1,5 @@
 #!/usr/bin/env swift
-// Renders the app icon (an aluminium drive engraved NTFS on a system-blue tile) into an .appiconset.
+// Renders the app icon (a chrome-and-black NTFS drive on glass graphite) into an .appiconset.
 // Usage: swift scripts/generate-icon.swift <AppIcon.appiconset> [preview.png]
 import AppKit
 
@@ -8,105 +8,145 @@ guard args.count >= 2 else { print("usage: generate-icon.swift <appiconset> [pre
 let output = URL(fileURLWithPath: args[1], isDirectory: true)
 let canvas: CGFloat = 1024
 
-func rgb(_ hex: UInt32, _ alpha: CGFloat = 1) -> CGColor {
-    CGColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
-            blue: CGFloat(hex & 0xFF) / 255, alpha: alpha)
+func rgb(_ hex: UInt32, _ a: CGFloat = 1) -> CGColor {
+    CGColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255, blue: CGFloat(hex & 0xFF) / 255, alpha: a)
 }
-
-func gradient(_ stops: [(CGFloat, CGColor)]) -> CGGradient {
+func grad(_ stops: [(CGFloat, CGColor)]) -> CGGradient {
     CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: stops.map(\.1) as CFArray, locations: stops.map(\.0))!
 }
-
-/// A text path, centred on `center`, for engraving.
-func textPath(_ text: String, size: CGFloat, weight: NSFont.Weight, kern: CGFloat, center: CGPoint) -> CGPath {
-    let font = NSFont.systemFont(ofSize: size, weight: weight)
+func textPath(_ text: String, size: CGFloat, weight: NSFont.Weight, kern: CGFloat, center: CGPoint, rounded: Bool = false) -> CGPath {
+    var font = NSFont.systemFont(ofSize: size, weight: weight)
+    if rounded, let d = font.fontDescriptor.withDesign(.rounded) { font = NSFont(descriptor: d, size: size) ?? font }
     let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font, .kern: kern]))
-    let bounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
-    let origin = CGPoint(x: center.x - bounds.width / 2 - bounds.minX, y: center.y - bounds.height / 2 - bounds.minY)
+    let b = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+    let o = CGPoint(x: center.x - b.width / 2 - b.minX, y: center.y - b.height / 2 - b.minY)
     let path = CGMutablePath()
     for run in CTLineGetGlyphRuns(line) as! [CTRun] {
-        let count = CTRunGetGlyphCount(run)
-        var glyphs = [CGGlyph](repeating: 0, count: count), positions = [CGPoint](repeating: .zero, count: count)
-        CTRunGetGlyphs(run, CFRange(), &glyphs); CTRunGetPositions(run, CFRange(), &positions)
-        let runFont = (CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName] as! CTFont
-        for (g, p) in zip(glyphs, positions) {
-            if let glyph = CTFontCreatePathForGlyph(runFont, g, nil) {
-                path.addPath(glyph, transform: CGAffineTransform(translationX: origin.x + p.x, y: origin.y + p.y))
-            }
-        }
+        let n = CTRunGetGlyphCount(run)
+        var g = [CGGlyph](repeating: 0, count: n), p = [CGPoint](repeating: .zero, count: n)
+        CTRunGetGlyphs(run, CFRange(), &g); CTRunGetPositions(run, CFRange(), &p)
+        let f = (CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName] as! CTFont
+        for (gl, pt) in zip(g, p) { if let gp = CTFontCreatePathForGlyph(f, gl, nil) { path.addPath(gp, transform: .init(translationX: o.x + pt.x, y: o.y + pt.y)) } }
     }
     return path
 }
-
-func draw(_ ctx: CGContext) {
-    // macOS icon grid: 824 pt body, centred.
-    let body = CGRect(x: 100, y: 100, width: 824, height: 824)
-    let bodyPath = CGPath(roundedRect: body, cornerWidth: 186, cornerHeight: 186, transform: nil)
-
-    ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -10), blur: 28, color: rgb(0x000000, 0.28))
-    ctx.addPath(bodyPath); ctx.setFillColor(rgb(0x0A64E0)); ctx.fillPath()
-    ctx.restoreGState()
-
-    // System-blue tile, lighter at the top, with a soft light from above.
-    ctx.saveGState()
-    ctx.addPath(bodyPath); ctx.clip()
-    ctx.drawLinearGradient(gradient([(0, rgb(0x0B5FD4)), (1, rgb(0x3E95FF))]),
-                           start: CGPoint(x: 0, y: body.minY), end: CGPoint(x: 0, y: body.maxY), options: [])
-    ctx.drawRadialGradient(gradient([(0, rgb(0xFFFFFF, 0.22)), (1, rgb(0xFFFFFF, 0))]),
-                           startCenter: CGPoint(x: 512, y: 900), startRadius: 0,
-                           endCenter: CGPoint(x: 512, y: 900), endRadius: 560, options: [])
-    ctx.restoreGState()
-
-    // Aluminium external drive.
-    let drive = CGRect(x: 222, y: 318, width: 580, height: 388)
-    let drivePath = CGPath(roundedRect: drive, cornerWidth: 72, cornerHeight: 72, transform: nil)
-    ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -24), blur: 44, color: rgb(0x002A6B, 0.55))
-    ctx.addPath(drivePath); ctx.setFillColor(rgb(0xD5D9E0)); ctx.fillPath()
-    ctx.restoreGState()
-
-    ctx.saveGState()
-    ctx.addPath(drivePath); ctx.clip()
-    ctx.drawLinearGradient(gradient([(0, rgb(0xB9BFC9)), (0.12, rgb(0xD9DDE3)), (0.7, rgb(0xEEF0F3)), (1, rgb(0xFAFBFC))]),
-                           start: CGPoint(x: 0, y: drive.minY), end: CGPoint(x: 0, y: drive.maxY), options: [])
-    // Faint brushed sheen across the face.
-    ctx.setBlendMode(.overlay)
-    ctx.drawLinearGradient(gradient([(0, rgb(0xFFFFFF, 0)), (0.5, rgb(0xFFFFFF, 0.35)), (1, rgb(0xFFFFFF, 0))]),
-                           start: CGPoint(x: drive.minX, y: drive.maxY), end: CGPoint(x: drive.maxX, y: drive.minY), options: [])
-    ctx.setBlendMode(.normal)
-    // The front lip: a darker band along the bottom edge.
-    let lip = CGRect(x: drive.minX, y: drive.minY, width: drive.width, height: 74)
-    ctx.drawLinearGradient(gradient([(0, rgb(0x8E959F)), (1, rgb(0xB6BCC5))]),
-                           start: CGPoint(x: 0, y: lip.minY), end: CGPoint(x: 0, y: lip.maxY), options: [])
-    ctx.setFillColor(rgb(0xFFFFFF, 0.55))
-    ctx.fill(CGRect(x: drive.minX, y: lip.maxY - 2, width: drive.width, height: 2))
-    ctx.restoreGState()
-    ctx.addPath(drivePath); ctx.setStrokeColor(rgb(0xFFFFFF, 0.7)); ctx.setLineWidth(3); ctx.strokePath()
-
-    // "NTFS", engraved: a white highlight just below, the dark letters on top.
-    let label = textPath("NTFS", size: 132, weight: .semibold, kern: 10, center: CGPoint(x: drive.midX, y: drive.midY + 34))
-    ctx.saveGState()
-    ctx.translateBy(x: 0, y: -3)
-    ctx.addPath(label); ctx.setFillColor(rgb(0xFFFFFF, 0.9)); ctx.fillPath()
-    ctx.restoreGState()
-    ctx.saveGState()
-    ctx.addPath(label); ctx.clip()
-    ctx.drawLinearGradient(gradient([(0, rgb(0x7A818C)), (1, rgb(0x5A616C))]),
-                           start: CGPoint(x: 0, y: drive.midY - 40), end: CGPoint(x: 0, y: drive.midY + 110), options: [])
-    ctx.restoreGState()
-
-    // Activity light, green: the drive is writable.
-    let led = CGPoint(x: drive.maxX - 64, y: drive.minY + 37)
-    ctx.saveGState()
-    ctx.setShadow(offset: .zero, blur: 16, color: rgb(0x34C759, 0.9))
-    ctx.setFillColor(rgb(0x34C759))
-    ctx.fillEllipse(in: CGRect(x: led.x - 11, y: led.y - 11, width: 22, height: 22))
-    ctx.restoreGState()
-
-    // Hairline edge.
-    ctx.addPath(bodyPath); ctx.setStrokeColor(rgb(0xFFFFFF, 0.16)); ctx.setLineWidth(3); ctx.strokePath()
+struct Finish {
+    var name: String
+    var top: [(CGFloat, CGColor)]        // front edge → back edge
+    var front: [(CGFloat, CGColor)]      // bottom → top
+    var text: CGColor
+    var textEdge: CGColor                // the lit lower lip of the engraving
+    var led: CGColor = rgb(0x34C759)
+    var back: [(CGFloat, CGColor)] = [(0, rgb(0x101114)), (0.5, rgb(0x24262B)), (1, rgb(0x4B4E57))]
+    var glow: CGFloat = 0.22, sheen: CGFloat = 0.06, rim: CGFloat = 0.5, reflection: CGFloat = 0.16
 }
+
+func rounded(_ poly: [CGPoint], _ r: CGFloat) -> CGPath {
+    let p = CGMutablePath()
+    let n = poly.count
+    let start = CGPoint(x: (poly[0].x + poly[n - 1].x) / 2, y: (poly[0].y + poly[n - 1].y) / 2)
+    p.move(to: start)
+    for i in 0..<n { p.addArc(tangent1End: poly[i], tangent2End: poly[(i + 1) % n], radius: r) }
+    p.closeSubpath()
+    return p
+}
+
+func draw(_ ctx: CGContext, _ f: Finish) {
+    let tile = CGRect(x: 100, y: 100, width: 824, height: 824)
+    let tilePath = CGPath(roundedRect: tile, cornerWidth: 186, cornerHeight: 186, transform: nil)
+    ctx.saveGState(); ctx.setShadow(offset: CGSize(width: 0, height: -12), blur: 30, color: rgb(0, 0.45))
+    ctx.addPath(tilePath); ctx.setFillColor(rgb(0x1E1F23)); ctx.fillPath(); ctx.restoreGState()
+
+    // Glass graphite: smoky, deep in the middle, lit from above, with a soft diagonal sheen.
+    ctx.saveGState(); ctx.addPath(tilePath); ctx.clip()
+    ctx.drawLinearGradient(grad(f.back),
+                           start: CGPoint(x: 0, y: tile.minY), end: CGPoint(x: 0, y: tile.maxY), options: [])
+    ctx.drawRadialGradient(grad([(0, rgb(0xB8C4D8, f.glow)), (1, rgb(0xB8C4D8, 0))]), startCenter: CGPoint(x: 512, y: 940), startRadius: 0,
+                           endCenter: CGPoint(x: 512, y: 940), endRadius: 520, options: [])
+    let sheen = CGMutablePath()
+    sheen.move(to: CGPoint(x: 100, y: 780)); sheen.addLine(to: CGPoint(x: 100, y: 924)); sheen.addLine(to: CGPoint(x: 600, y: 924))
+    sheen.addQuadCurve(to: CGPoint(x: 100, y: 780), control: CGPoint(x: 260, y: 820)); sheen.closeSubpath()
+    ctx.addPath(sheen); ctx.setFillColor(rgb(0xFFFFFF, f.sheen)); ctx.fillPath()
+
+    // The drive: a front panel and a top face receding away, rounded.
+    let fl: CGFloat = 236, fr: CGFloat = 788, fb: CGFloat = 304, ft: CGFloat = 476, back: CGFloat = 700, narrow: CGFloat = 74
+    let r: CGFloat = 34
+    let body = rounded([CGPoint(x: fl, y: fb), CGPoint(x: fr, y: fb), CGPoint(x: fr, y: ft), CGPoint(x: fr - narrow, y: back),
+                        CGPoint(x: fl + narrow, y: back), CGPoint(x: fl, y: ft)], r)
+    let edgeY = ft
+
+    // Reflection on the glass below: the front panel, flipped and fading.
+    ctx.saveGState()
+    ctx.translateBy(x: 0, y: 2 * fb - 8); ctx.scaleBy(x: 1, y: -1)
+    ctx.addPath(body); ctx.clip()
+    ctx.clip(to: CGRect(x: 0, y: fb, width: 1024, height: edgeY - fb))
+    ctx.drawLinearGradient(grad([(0, rgb(0xFFFFFF, 0.0)), (1, rgb(0xFFFFFF, f.reflection))]),
+                           start: CGPoint(x: 0, y: edgeY - 60), end: CGPoint(x: 0, y: fb), options: [])
+    ctx.restoreGState()
+
+    // Contact shadow.
+    ctx.saveGState(); ctx.setShadow(offset: CGSize(width: 0, height: -30), blur: 50, color: rgb(0, 0.75))
+    ctx.addPath(body); ctx.setFillColor(rgb(0x000000)); ctx.fillPath(); ctx.restoreGState()
+
+    ctx.saveGState(); ctx.addPath(body); ctx.clip()
+    // Top face.
+    ctx.drawLinearGradient(grad(f.top), start: CGPoint(x: 0, y: edgeY), end: CGPoint(x: 0, y: back), options: [])
+    // A glossy diagonal reflection across the top.
+    let band = CGMutablePath()
+    band.move(to: CGPoint(x: 430, y: edgeY)); band.addLine(to: CGPoint(x: 560, y: edgeY))
+    band.addLine(to: CGPoint(x: 690, y: back)); band.addLine(to: CGPoint(x: 600, y: back)); band.closeSubpath()
+    ctx.saveGState(); ctx.clip(to: CGRect(x: 0, y: edgeY, width: 1024, height: 400))
+    ctx.addPath(band); ctx.setFillColor(rgb(0xFFFFFF, 0.16)); ctx.fillPath(); ctx.restoreGState()
+    // Front panel.
+    ctx.clip(to: CGRect(x: 0, y: 0, width: 1024, height: edgeY))
+    ctx.drawLinearGradient(grad(f.front), start: CGPoint(x: 0, y: fb), end: CGPoint(x: 0, y: edgeY), options: [])
+    ctx.restoreGState()
+
+    // The crease where top meets front: a bright line over a dark one.
+    ctx.saveGState(); ctx.addPath(body); ctx.clip()
+    ctx.setFillColor(rgb(0x000000, 0.35)); ctx.fill(CGRect(x: 0, y: edgeY - 3, width: 1024, height: 3))
+    ctx.setFillColor(rgb(0xFFFFFF, 0.55)); ctx.fill(CGRect(x: 0, y: edgeY, width: 1024, height: 2.5))
+    // Front details: vent grooves on the left, a light bar on the right.
+    for i in 0..<5 {
+        let y = fb + 34 + CGFloat(i) * 24
+        ctx.setFillColor(rgb(0x000000, 0.45)); ctx.fill(CGRect(x: fl + 44, y: y, width: 150, height: 7))
+        ctx.setFillColor(rgb(0xFFFFFF, 0.12)); ctx.fill(CGRect(x: fl + 44, y: y - 2, width: 150, height: 2))
+    }
+    ctx.restoreGState()
+    let bar = CGRect(x: fr - 176, y: fb + 76, width: 120, height: 18)
+    ctx.saveGState(); ctx.setShadow(offset: .zero, blur: 22, color: f.led)
+    ctx.addPath(CGPath(roundedRect: bar, cornerWidth: 9, cornerHeight: 9, transform: nil)); ctx.setFillColor(f.led); ctx.fillPath()
+    ctx.restoreGState()
+    ctx.addPath(CGPath(roundedRect: bar.insetBy(dx: 4, dy: 4).offsetBy(dx: 0, dy: 3), cornerWidth: 5, cornerHeight: 5, transform: nil))
+    ctx.setFillColor(rgb(0xFFFFFF, 0.55)); ctx.fillPath()
+
+    // NTFS engraved into the top face, lying flat with it.
+    ctx.saveGState()
+    ctx.translateBy(x: 512, y: 586); ctx.scaleBy(x: 1, y: 0.58)
+    let label = textPath("NTFS", size: 124, weight: .heavy, kern: 12, center: .zero)
+    ctx.saveGState(); ctx.translateBy(x: 0, y: -5); ctx.addPath(label); ctx.setFillColor(f.textEdge); ctx.fillPath(); ctx.restoreGState()
+    ctx.addPath(label); ctx.setFillColor(f.text); ctx.fillPath()
+    ctx.restoreGState()
+
+    // Rim light around the drive's top.
+    ctx.saveGState(); ctx.addPath(body); ctx.setLineWidth(3); ctx.replacePathWithStrokedPath(); ctx.clip()
+    ctx.drawLinearGradient(grad([(0, rgb(0xFFFFFF, 0)), (1, rgb(0xFFFFFF, 0.8))]), start: CGPoint(x: 0, y: ft), end: CGPoint(x: 0, y: back), options: [])
+    ctx.restoreGState()
+    ctx.restoreGState()
+
+    // Glass edge: bright along the top, fading down.
+    ctx.saveGState(); ctx.addPath(tilePath.copy(using: nil)!); ctx.setLineWidth(5); ctx.replacePathWithStrokedPath(); ctx.clip()
+    ctx.drawLinearGradient(grad([(0, rgb(0xFFFFFF, 0.04)), (1, rgb(0xFFFFFF, f.rim))]), start: CGPoint(x: 0, y: 100), end: CGPoint(x: 0, y: 924), options: [])
+    ctx.restoreGState()
+}
+
+/// Chrome top, glossy black front, green light; soft glass graphite with a faint reflection.
+let finish = Finish(name: "Chrome and black",
+                    top: [(0, rgb(0x8C929C)), (0.45, rgb(0xD5D9E0)), (1, rgb(0xFAFBFC))],
+                    front: [(0, rgb(0x08090B)), (1, rgb(0x2A2C31))],
+                    text: rgb(0x5E646E), textEdge: rgb(0xFFFFFF, 0.85),
+                    back: [(0, rgb(0x1E1F23)), (0.5, rgb(0x2A2C31)), (1, rgb(0x3A3C43))],
+                    glow: 0.10, sheen: 0.025, rim: 0.28, reflection: 0.06)
 
 func render(size: Int) -> Data {
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size, bitsPerSample: 8,
@@ -118,7 +158,7 @@ func render(size: Int) -> Data {
     let cg = ctx.cgContext
     cg.interpolationQuality = .high
     cg.scaleBy(x: CGFloat(size) / canvas, y: CGFloat(size) / canvas)
-    draw(cg)
+    draw(cg, finish)
     NSGraphicsContext.restoreGraphicsState()
     return rep.representation(using: .png, properties: [:])!
 }
